@@ -33,6 +33,18 @@ describe('supportsCapability', () => {
     }
   })
 
+  it('Basalt hides the groups its front has no source for', () => {
+    // Same gaps as the Strata front it forked: no KV-usage gauge, no
+    // histograms, no measured queue wait.
+    expect(supportsCapability('Basalt', 'kvCache')).toBe(false)
+    expect(supportsCapability('Basalt', 'goodput')).toBe(false)
+    expect(supportsCapability('Basalt', 'queueTime')).toBe(false)
+    expect(supportsCapability('Basalt', 'latencyPercentiles')).toBe(false)
+    // Everything else the table can gate — throughput, concurrency, counters and
+    // speculative decoding — is not gated at all, and Basalt's request FIFO
+    // carries the drafts and prefix-cache reuse those tiles read.
+  })
+
   it('null (aggregate / unknown type) assumes full support', () => {
     // An all-models view is the union of its members, and a type this build
     // does not know must never blank a panel it might fill.

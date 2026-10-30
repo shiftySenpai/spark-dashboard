@@ -46,7 +46,8 @@ GET :47832/metrics   Authorization: Bearer <router token>
 | **vLLM** | open | **gated** | open | `--api-key` guards only the `/v1`, `/v2`, `/inference`, `/cohere` prefixes; `/invocations`, `/tokenize`, `/metrics` answer unauthenticated | upstream docs [^vllm] |
 | **llama.cpp** | open | open | **gated** | `/slots` and `/props` **gated** when a key is set | upstream [^llama] |
 | **SGLang** | open | **gated** | open | `/health*`, `/ready*`, `/metrics*` always open; `--admin-api-key` protects admin routes | upstream [^sglang] |
-| **Strata** (engine front) | open | **gated** | **gated** | — | **measured on this host** [^measured] 
+| **Strata** (engine front) | open | **gated** | **gated** | — | **measured on this host** [^measured] |
+| **Basalt** (engine front, a Strata fork) | open | **gated** | **gated** | `/props`, `/slots`, `/status`, `/v1/status` gated; no `/metrics/prometheus` | read from source on this host (`serve/handler.py`), not measured with a key |
 | **Infernix** | unknown — no public auth docs | — | — | — | not verified |
 
 Two consequences worth internalising:
@@ -61,9 +62,9 @@ Two consequences worth internalising:
 
 ### Not supported: SGLang
 
-`EngineType` is `Vllm | LlamaCpp | Strata | Infernix` (`src/engines/mod.rs:25`),
-`ENGINE_BINARIES` matches `vllm`, `llama-server`, `strata`, `infernix-serve`
-(`src/engines/detector.rs:123`), and there is
+`EngineType` is `Vllm | LlamaCpp | Strata | Infernix | Basalt`
+(`src/engines/mod.rs`), `ENGINE_BINARIES` matches `vllm`, `llama-server`,
+`strata`, `infernix-serve`, `basalt` (`src/engines/detector.rs`), and there is
 no matcher for `sglang`. A SGLang
 server is invisible to the dashboard today, with or without a key. Adding it is
 an enum + matcher + adapter change (upstream PR #141), not a key problem.
@@ -186,7 +187,8 @@ common case — does not self-heal yet; the Test button shows `ok` plus
 | **vLLM** | often nothing: `/metrics` is open, so metrics arrive keyless. Add a key only for the model name. A `--api-key` on its command line is discovered when the dashboard runs as a user that can read that process |
 | **llama.cpp** | a key is required for metrics. `--api-key` on the command line is discovered; the server must also be started with `--metrics` or the row reports `metrics_disabled` |
 | **Strata** | discovery reads the per-launch config JSON named by `--config`. That file is mode `0600` in the engine user's home, so **this only works when the dashboard runs as that same user**. For a service account, launch the front with `--api-key <key>` instead: `/proc/<pid>/cmdline` is world-readable, `~/.strata/**.json` is not. Both the port and the key change every launch, so a hand-saved key is stale the next time Strata starts |
-| **Infernix** | `--api-key` on the command line is discovered (process path only) 
+| **Infernix** | `--api-key` on the command line is discovered (process path only) |
+| **Basalt** | `--api-key` on the command line is discovered, and that is the **only** place it can live: Basalt's config loader refuses an api key in the JSON (`serve/config.py`), so unlike Strata there is no file to read the secret from. Its *port* is in that file (`server.port`), which detection reads separately — without it a Basalt on a non-default port lands on 8080, llama-server's default, and is simply not found |
 | **SGLang** | not detected at all |
 
 ### Containers

@@ -80,13 +80,17 @@ for details on what each script does.
   (e.g. DGX Spark GB10, GH200)
 - Disk and network I/O throughput
 
-**LLM Engine Monitoring** (vLLM, llama.cpp, Strata and Infernix — each from its
-own metrics surface: Prometheus for vLLM/llama.cpp/Infernix, JSON for Strata)
+**LLM Engine Monitoring** (vLLM, llama.cpp, Strata, Infernix and Basalt — each
+from its own metrics surface: Prometheus for vLLM/llama.cpp/Infernix, JSON for
+Strata and its fork Basalt)
 - Tokens per second (generation + prompt)
 - Time to first token, inter-token latency, end-to-end latency, queue time
 - Active/queued requests, batch size
 - KV cache utilization, prefix cache hit rate
 - Automatic engine discovery via process scan and Docker API
+- Engines that require a bearer token (`--api-key`) are monitored too: the key
+  is read off the engine's own launch, or typed into the Settings dialog, and
+  never shown back — see [Engine API keys](#engine-api-keys)
 - SLO Goodput
 
 **Multi-Engine Support**
@@ -724,6 +728,7 @@ real NVML/procfs parsing on Linux, with compile-time stubs on other platforms.
 │       ├── llama_cpp.rs        llama.cpp adapter (/metrics + /slots)
 │       ├── strata.rs           Strata adapter (JSON /metrics)
 │       ├── infernix.rs         Infernix adapter (Prometheus parsing)
+│       ├── basalt.rs           Basalt adapter (JSON /metrics, no engine totals)
 │       ├── request_log.rs      Per-request rows scraped from engine logs
 │       ├── warmup.rs           First-request outlier exclusion
 │       └── prometheus.rs       Prometheus text-format parser

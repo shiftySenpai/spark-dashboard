@@ -77,11 +77,15 @@ pub fn ensure(
     container_id: Option<&str>,
     log_file: Option<&str>,
 ) {
-    // Strata reports requests natively; a log tail would only duplicate them.
-    // Infernix has the opposite problem: its per-request trace is an opt-in
-    // JSONL file (`--request-log-jsonl`) in a shape these line parsers do not
-    // read, so a tail would stream lines it can never turn into rows.
-    if matches!(engine_type, EngineType::Strata | EngineType::Infernix) {
+    // Strata reports requests natively; a log tail would only duplicate them
+    // (Basalt, its fork, hands over the same FIFO). Infernix has the opposite
+    // problem: its per-request trace is an opt-in JSONL file
+    // (`--request-log-jsonl`) in a shape these line parsers do not read, so a
+    // tail would stream lines it can never turn into rows.
+    if matches!(
+        engine_type,
+        EngineType::Strata | EngineType::Infernix | EngineType::Basalt
+    ) {
         return;
     }
     let source_key = match (container_id, log_file) {
@@ -246,6 +250,7 @@ impl RequestLog {
             EngineType::Vllm => parse_vllm_line(line, now_ms),
             EngineType::Strata => None,
             EngineType::Infernix => None,
+            EngineType::Basalt => None,
         }
     }
 

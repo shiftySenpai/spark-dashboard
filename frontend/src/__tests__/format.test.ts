@@ -176,6 +176,7 @@ describe('engineDisplayName', () => {
     expect(engineDisplayName('LlamaCpp')).toBe('llama.cpp')
     expect(engineDisplayName('Strata')).toBe('Strata')
     expect(engineDisplayName('Infernix')).toBe('Infernix')
+    expect(engineDisplayName('Basalt')).toBe('Basalt')
   })
 })
 
@@ -185,6 +186,7 @@ describe('engineIconSrc', () => {
     expect(engineIconSrc('LlamaCpp')).toBe('/icons/llama-cpp.svg')
     expect(engineIconSrc('Strata')).toBe('/icons/strata.svg')
     expect(engineIconSrc('Infernix')).toBe('/icons/infernix.svg')
+    expect(engineIconSrc('Basalt')).toBe('/icons/basalt.svg')
   })
 
   it('gives every engine a name and a mark of its own', () => {
@@ -196,6 +198,7 @@ describe('engineIconSrc', () => {
       LlamaCpp: true,
       Strata: true,
       Infernix: true,
+      Basalt: true,
     }
     const types = Object.keys(all) as EngineType[]
     const names = types.map(engineDisplayName)

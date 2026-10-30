@@ -97,16 +97,7 @@ fn parse_api_key_from_args(args: &[OsString], pid: u32) -> Option<String> {
     }
     let config = flag_value(args, "--config")?;
     // A relative `--config` belongs to the engine's cwd, not ours.
-    let path = std::path::Path::new(&config);
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::path::Path::new("/proc")
-            .join(pid.to_string())
-            .join("cwd")
-            .join(path)
-    };
-    let raw = std::fs::read_to_string(path).ok()?;
+    let raw = std::fs::read_to_string(resolve_config_path(&config, pid)).ok()?;
     let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
     match value.get("api_key")? {
         serde_json::Value::String(key) => from_value(key),
@@ -128,6 +119,11 @@ const ENGINE_BINARIES: &[(&str, EngineType, &str)] = &[
         "http://localhost:8080",
     ),
     ("strata", EngineType::Strata, "http://localhost:8095"),
+    // Basalt (a Strata fork) defaults to 8080 — llama-server's and Infernix's
+    // port too, so three engines cannot share defaults. As with Infernix, the
+    // binary name decides the type, which is why the shared port is not
+    // ambiguous here.
+    ("basalt", EngineType::Basalt, "http://localhost:8080"),
     // Infernix defaults to 8080 — the same port llama-server defaults to, so two
     // engines on defaults cannot coexist; whichever binds second fails. The
     // binary name decides the type, so a shared default port is not ambiguous.
@@ -245,6 +241,10 @@ fn cmdline_matches_engine(arg: &str, engine_type: &EngineType) -> bool {
         // The native engine binary (`.../engine/strata`) and the front's
         // `--engine strata` flag both identify Strata.
         EngineType::Strata => arg == "strata" || arg.ends_with("/strata"),
+        // Basalt runs the same pair: its native binary's argv[0] and the
+        // front's `--engine-bin …/bin/basalt`. A `.basalt` model path or a
+        // `basalt_config.json` matches neither form, so only the binary does.
+        EngineType::Basalt => arg == "basalt" || arg.ends_with("/basalt"),
         // Infernix is one native binary; it is not a llama.cpp or GGUF engine
         // (it descends from NInfer and reads `.infernix`/`.ninfer` artifacts),
         // so only its own name identifies it.
@@ -334,8 +334,10 @@ fn detect_by_process(sys: &sysinfo::System) -> Vec<DetectedEngine> {
         // Python front (cmdline-matched via `--engine strata`, carrying the
         // port). Both scans must run for Strata so the front's endpoint and
         // the engine's PID tree land on the same candidate; the endpoint
-        // merge and the health probe sort out the rest.
-        if procs.is_empty() || matches!(engine_type, EngineType::Strata) {
+        // merge and the health probe sort out the rest. Basalt is the same
+        // shape (native `bin/basalt` plus a `serve.server` front carrying the
+        // process match), so both scans must run for it too.
+        if procs.is_empty() || matches!(engine_type, EngineType::Strata | EngineType::Basalt) {
             let matched: Vec<_> = sys
                 .processes()
                 .values()
@@ -377,7 +379,8 @@ fn detect_by_process(sys: &sysinfo::System) -> Vec<DetectedEngine> {
             if cmd.is_empty() {
                 continue;
             }
-            let endpoint = parse_endpoint_from_args(&cmd, default_endpoint)
+            let endpoint = basalt_config_endpoint(engine_type, &cmd, p.pid().as_u32())
+                .or_else(|| parse_endpoint_from_args(&cmd, default_endpoint))
                 .unwrap_or_else(|| default_endpoint.to_string());
             let served_model = match engine_type {
                 EngineType::Vllm => parse_model_from_args(&cmd),
@@ -385,6 +388,10 @@ fn detect_by_process(sys: &sysinfo::System) -> Vec<DetectedEngine> {
                 // Strata's model comes from a config JSON, not a command-line
                 // model flag; its `/v1/models` answers openly.
                 EngineType::Strata => None,
+                // Basalt's native engine is launched with `--model FILE.basalt`,
+                // so the name-matched process carries it; the alias an operator
+                // configures comes from `/v1/models`.
+                EngineType::Basalt => parse_model_from_args(&cmd),
                 // Infernix takes the artifact path positionally, not a model id;
                 // `--model-id` only renames what `/v1/models` already reports.
                 EngineType::Infernix => None,
@@ -488,6 +495,66 @@ fn read_proc_cmdline(pid: u32) -> Option<Vec<OsString>> {
 #[cfg(not(target_os = "linux"))]
 fn read_proc_cmdline(_pid: u32) -> Option<Vec<OsString>> {
     None
+}
+
+/// Parse `--port` and `--host` from a process's command-line arguments.
+/// Returns a constructed endpoint if at least `--port` is found, otherwise
+/// falls back to the default.
+/// The endpoint a Basalt front was configured to serve on, read from the
+/// `--config` JSON it was launched with.
+///
+/// `basalt serve --config FILE` keeps the port in the file (`{"server":
+/// {"port": 8080}}`; `serve/config.py` accepts only a `server` and an `engine`
+/// section) instead of passing `--port`, so the command line carries no port at
+/// all and every such engine lands on the default — silently the wrong endpoint,
+/// since Basalt's default is llama-server's 8080. Same trust model as
+/// `parse_api_key_from_args`: the engine's own file, readable by the same user
+/// that owns the command line we already parsed, and a wrong guess costs one
+/// failed health probe.
+///
+/// `None` for any other engine, for a launch that names `--port`/`--host` (the
+/// command line outranks the file), and for a config that does not read — a
+/// config with no `server.port` is the normal case for the other engines.
+fn basalt_config_endpoint(engine_type: &EngineType, args: &[OsString], pid: u32) -> Option<String> {
+    if !matches!(engine_type, EngineType::Basalt) {
+        return None;
+    }
+    let explicit = args.iter().any(|a| {
+        let a = a.to_str().unwrap_or_default();
+        a == "--port" || a == "--host" || a.starts_with("--port=") || a.starts_with("--host=")
+    });
+    if explicit {
+        return None;
+    }
+    let raw =
+        std::fs::read_to_string(resolve_config_path(&flag_value(args, "--config")?, pid)).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let server = value.get("server")?;
+    let port = server.get("port").and_then(|p| {
+        p.as_u64()
+            .or_else(|| p.as_str().and_then(|s| s.trim().parse().ok()))
+    })?;
+    // `0.0.0.0` is a bind address, not a probe target; `parse_endpoint_from_args`
+    // maps it to localhost for the same reason.
+    let host = server
+        .get("host")
+        .and_then(serde_json::Value::as_str)
+        .filter(|h| !h.is_empty() && *h != "0.0.0.0")
+        .unwrap_or("localhost");
+    Some(format!("http://{}:{}", host, port))
+}
+
+/// Where a `--config` path points: as given when absolute, otherwise relative
+/// to the engine's own cwd rather than ours.
+fn resolve_config_path(config: &str, pid: u32) -> PathBuf {
+    let path = std::path::Path::new(config);
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    std::path::Path::new("/proc")
+        .join(pid.to_string())
+        .join("cwd")
+        .join(path)
 }
 
 fn parse_endpoint_from_args(args: &[OsString], default_endpoint: &str) -> Option<String> {
@@ -855,14 +922,20 @@ fn container_engine_type(
     let named_llama = names.iter().any(|n| n.to_lowercase().contains("llama"));
     let named_strata = names.iter().any(|n| n.to_lowercase().contains("strata"));
     let named_infernix = names.iter().any(|n| n.to_lowercase().contains("infernix"));
+    let named_basalt = names.iter().any(|n| n.to_lowercase().contains("basalt"));
     let is_vllm = image.contains("vllm") || command.contains("vllm");
     let is_llama = image.contains("llama.cpp") || command.contains("llama-server");
     let is_strata = image.contains("strata") || command.contains("strata");
     let is_infernix = image.contains("infernix") || command.contains("infernix-serve");
+    let is_basalt = image.contains("basalt") || command.contains("basalt");
     if is_vllm {
         Some((EngineType::Vllm, true))
     } else if is_llama {
         Some((EngineType::LlamaCpp, true))
+    } else if is_basalt {
+        // Before Strata: Basalt descends from it, so a Basalt image can carry
+        // Strata paths, and the fork is the more specific claim.
+        Some((EngineType::Basalt, true))
     } else if is_strata {
         Some((EngineType::Strata, true))
     } else if is_infernix {
@@ -871,6 +944,8 @@ fn container_engine_type(
         Some((EngineType::Vllm, false))
     } else if named_llama {
         Some((EngineType::LlamaCpp, false))
+    } else if named_basalt {
+        Some((EngineType::Basalt, false))
     } else if named_strata {
         Some((EngineType::Strata, false))
     } else if named_infernix {
@@ -891,6 +966,9 @@ fn is_engine_process(line: &str, engine_type: &EngineType) -> bool {
         EngineType::Strata => line.split_whitespace().any(|arg| {
             arg == "strata" || arg.ends_with("/strata") || arg.ends_with("serve/server.py")
         }),
+        EngineType::Basalt => line
+            .split_whitespace()
+            .any(|arg| arg == "basalt" || arg.ends_with("/basalt")),
         EngineType::Infernix => line
             .split_whitespace()
             .any(|arg| arg == "infernix-serve" || arg.ends_with("/infernix-serve")),
@@ -904,6 +982,8 @@ fn parse_model_from_command_str_engine(cmd: &str, engine_type: &EngineType) -> O
     match engine_type {
         EngineType::Vllm => parse_model_from_command_str(cmd),
         EngineType::Strata => None,
+        // Basalt names its artifact with `--model`, the flag that parser reads.
+        EngineType::Basalt => parse_model_from_command_str(cmd),
         EngineType::Infernix => None,
         EngineType::LlamaCpp => {
             let parts: Vec<&str> = cmd.split_whitespace().collect();
@@ -1018,7 +1098,7 @@ async fn probe_engine(client: &reqwest::Client, candidate: &DetectedEngine) -> b
 
     match candidate.engine_type {
         // All engines expose the same liveness endpoint.
-        EngineType::Vllm | EngineType::LlamaCpp | EngineType::Strata | EngineType::Infernix => {
+        EngineType::Vllm | EngineType::LlamaCpp | EngineType::Infernix => {
             // GET /health -- 200 = healthy
             client
                 .get(format!("{}/health", candidate.endpoint))
@@ -1028,6 +1108,47 @@ async fn probe_engine(client: &reqwest::Client, candidate: &DetectedEngine) -> b
                 .map(|r| r.status().is_success())
                 .unwrap_or(false)
         }
+        // Strata and its fork Basalt answer `/health` the same way and name
+        // themselves in the reply, and they have to be told apart: their
+        // `/metrics` payloads differ (only Strata ships lifetime totals), so a
+        // candidate typed as the wrong one reads as a Running engine with no
+        // metrics at all — the failure mode both adapters document. The name in
+        // the body is the one signal an image tag or a command line cannot
+        // fake, and it is readable even when an API key gates everything else.
+        EngineType::Strata | EngineType::Basalt => {
+            let expected = match candidate.engine_type {
+                EngineType::Basalt => "basalt",
+                _ => "strata",
+            };
+            let resp = match client
+                .get(format!("{}/health", candidate.endpoint))
+                .timeout(timeout)
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => r,
+                _ => return false,
+            };
+            let found = resp.json::<serde_json::Value>().await.ok().and_then(|v| {
+                v.get("service")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            });
+            service_matches(found.as_deref(), expected)
+        }
+    }
+}
+
+/// Whether a `/health` reply's `service` name is compatible with `expected`.
+///
+/// A missing or non-string name passes: a front old enough not to label itself
+/// must not be dropped, because the cost of dropping is an engine the operator
+/// cannot see, while a wrong type still fails the metrics poll loudly. Only a
+/// name that contradicts the candidate rejects it.
+fn service_matches(found: Option<&str>, expected: &str) -> bool {
+    match found {
+        Some(name) => name.eq_ignore_ascii_case(expected),
+        None => true,
     }
 }
 
@@ -1674,5 +1795,157 @@ mod tests {
             .as_deref(),
             Some("/models/Qwen3-27B.gguf"),
         );
+    }
+
+    /// Basalt is a Strata fork that runs the same two-process shape, so the
+    /// fork has to be claimed by its own binary and never by Strata's rule (or
+    /// the Strata adapter is pointed at a reply it cannot parse).
+    #[test]
+    fn cmdline_matches_basalt_engine_and_front() {
+        // The native engine's argv[0], and the front's `--engine-bin` value.
+        assert!(cmdline_matches_engine("basalt", &EngineType::Basalt));
+        assert!(cmdline_matches_engine(
+            "/home/x/basalt/bin/basalt",
+            &EngineType::Basalt
+        ));
+        // Neither the model artifact nor the config file names the binary.
+        assert!(!cmdline_matches_engine(
+            "/home/x/basalt/models/Qwen3.8-FN-NVFP4.basalt",
+            &EngineType::Basalt
+        ));
+        assert!(!cmdline_matches_engine(
+            "/home/x/basalt/basalt_config.json",
+            &EngineType::Basalt
+        ));
+        assert!(!cmdline_matches_engine("basalt", &EngineType::Strata));
+        assert!(!cmdline_matches_engine(
+            "/home/x/basalt/bin/basalt",
+            &EngineType::LlamaCpp
+        ));
+        assert!(!cmdline_matches_engine(
+            "/home/x/Strata/engine/strata",
+            &EngineType::Basalt
+        ));
+    }
+
+    /// The front process is `python`, matched only by the `--engine-bin` value
+    /// it carries; the native engine is matched by its name.
+    #[test]
+    fn docker_top_rows_match_basalt() {
+        assert!(is_engine_process(
+            "2717376 /home/x/basalt/.venv/bin/python -m serve.server --engine-bin /home/x/basalt/bin/basalt --config /home/x/basalt/basalt_config.json",
+            &EngineType::Basalt
+        ));
+        assert!(is_engine_process(
+            "2717603 /home/x/basalt/bin/basalt --serve --model /home/x/basalt/models/Qwen3.8-FN-NVFP4.basalt --gpu 0",
+            &EngineType::Basalt
+        ));
+        assert!(!is_engine_process(
+            "1 root sleep infinity",
+            &EngineType::Basalt
+        ));
+        // The fork's rows must not read as the parent's.
+        assert!(!is_engine_process(
+            "2717603 /home/x/basalt/bin/basalt --serve --model /m/Qwen.basalt",
+            &EngineType::Strata
+        ));
+    }
+
+    #[test]
+    fn container_engine_type_recognizes_basalt() {
+        let named = |n: &str| vec![n.to_string()];
+        assert_eq!(
+            container_engine_type("basalt/serve:latest", "", &[]),
+            Some((EngineType::Basalt, true))
+        );
+        assert_eq!(
+            container_engine_type(
+                "img",
+                "python -m serve.server --engine-bin /app/bin/basalt",
+                &[]
+            ),
+            Some((EngineType::Basalt, true))
+        );
+        assert_eq!(
+            container_engine_type("img", "sleep infinity", &named("basalt-front")),
+            Some((EngineType::Basalt, false))
+        );
+        // A Basalt image built on a Strata layer claims the fork, not the
+        // parent, or the Strata adapter gets a totals-less reply.
+        assert_eq!(
+            container_engine_type(
+                "basalt/from-strata:1",
+                "serve.server --engine-bin /app/bin/basalt",
+                &[]
+            ),
+            Some((EngineType::Basalt, true))
+        );
+    }
+
+    /// `basalt serve --config FILE` keeps the port in the JSON, so the command
+    /// line alone would leave the engine on the wrong (llama-server's) default.
+    #[test]
+    fn basalt_port_comes_from_its_config_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("basalt_config.json");
+        std::fs::write(
+            &config,
+            r#"{"server": {"model": "models/q.basalt", "host": "0.0.0.0", "port": 8123},
+                "engine": {"max-context": 262144}}"#,
+        )
+        .unwrap();
+        let args = to_args(&[
+            "/home/x/basalt/.venv/bin/python",
+            "-m",
+            "serve.server",
+            "--engine-bin",
+            "/home/x/basalt/bin/basalt",
+            "--config",
+            config.to_str().unwrap(),
+        ]);
+
+        assert_eq!(
+            basalt_config_endpoint(&EngineType::Basalt, &args, std::process::id()).as_deref(),
+            Some("http://localhost:8123"),
+        );
+        // Only for Basalt — Strata's config has a different shape entirely.
+        assert_eq!(
+            basalt_config_endpoint(&EngineType::Strata, &args, std::process::id()),
+            None
+        );
+
+        // A `--port` on the command line outranks the file.
+        let mut with_port = args.clone();
+        with_port.push("--port".into());
+        with_port.push("9001".into());
+        assert_eq!(
+            basalt_config_endpoint(&EngineType::Basalt, &with_port, std::process::id()),
+            None
+        );
+        assert_eq!(
+            parse_endpoint_from_args(&with_port, "http://localhost:8080").as_deref(),
+            Some("http://localhost:9001"),
+        );
+
+        // A config without a `server` section is not an error, just no answer.
+        std::fs::write(&config, r#"{"server": {"model": "models/q.basalt"}}"#).unwrap();
+        assert_eq!(
+            basalt_config_endpoint(&EngineType::Basalt, &args, std::process::id()),
+            None
+        );
+    }
+
+    /// The fork-vs-parent check the health probe runs. An unlabelled front is
+    /// never rejected for the missing label — dropping an engine the operator
+    /// can see is worse than a metrics poll that fails loudly.
+    #[test]
+    fn health_service_label_separates_the_forks() {
+        assert!(service_matches(Some("basalt"), "basalt"));
+        assert!(service_matches(Some("Basalt"), "basalt"));
+        assert!(service_matches(Some("strata"), "strata"));
+        assert!(!service_matches(Some("strata"), "basalt"));
+        assert!(!service_matches(Some("basalt"), "strata"));
+        assert!(service_matches(None, "basalt"));
+        assert!(service_matches(None, "strata"));
     }
 }

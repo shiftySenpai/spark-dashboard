@@ -35,6 +35,11 @@ const UNSUPPORTED: Record<EngineType, ReadonlySet<EngineCapability>> = {
   // It has no inter-token or per-output-token histogram, but that family is not
   // a gated group — it renders as a dash, which is honest.
   Infernix: new Set(),
+  // Basalt (the Strata fork) has the same structural gaps: no KV-usage gauge,
+  // no latency histograms, and a queue *depth* rather than a measured wait.
+  // Its lifetime token counters are also monitor-side sums rather than engine
+  // totals, but that is a source difference, not a missing group.
+  Basalt: new Set<EngineCapability>(['kvCache', 'goodput', 'queueTime', 'latencyPercentiles']),
 }
 
 /**

@@ -180,6 +180,7 @@ export function engineDisplayName(engineType: EngineType): string {
     LlamaCpp: 'llama.cpp',
     Strata: 'Strata',
     Infernix: 'Infernix',
+    Basalt: 'Basalt',
   }
   return names[engineType]
 }
@@ -195,6 +196,9 @@ export function engineIconSrc(engineType: EngineType): string {
     // not repeat one — swap in an official mark the day either project ships it.
     Strata: '/icons/strata.svg',
     Infernix: '/icons/infernix.svg',
+    // Basalt ships no logo either — hexagonal basalt columns in teal, the one
+    // hue the other four chips do not already own.
+    Basalt: '/icons/basalt.svg',
   }
   return icons[engineType]
 }

@@ -1,3 +1,4 @@
+pub mod basalt;
 pub mod detector;
 pub mod histogram;
 pub mod infernix;
@@ -27,6 +28,7 @@ pub enum EngineType {
     LlamaCpp,
     Strata,
     Infernix,
+    Basalt,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash)]
@@ -42,6 +44,7 @@ impl std::fmt::Display for EngineType {
             EngineType::LlamaCpp => write!(f, "llama.cpp"),
             EngineType::Strata => write!(f, "Strata"),
             EngineType::Infernix => write!(f, "Infernix"),
+            EngineType::Basalt => write!(f, "Basalt"),
         }
     }
 }
@@ -776,6 +779,9 @@ pub fn create_adapter(
             client, endpoint, model_hint, api_key,
         )),
         EngineType::Infernix => Box::new(infernix::InfernixAdapter::new(
+            client, endpoint, model_hint, api_key,
+        )),
+        EngineType::Basalt => Box::new(basalt::BasaltAdapter::new(
             client, endpoint, model_hint, api_key,
         )),
     }

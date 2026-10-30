@@ -154,7 +154,7 @@ struct RunArgs {
     simulate_gpus: u32,
 
     /// Manually specify engine type (use with --engine-url): one of vllm,
-    /// llama.cpp, strata, infernix
+    /// llama.cpp, strata, infernix, basalt
     #[arg(
         long,
         value_name = "TYPE",
@@ -425,6 +425,7 @@ fn parse_engine_type(value: &str) -> Option<EngineType> {
         "llama.cpp" | "llama-cpp" | "llamacpp" | "llama" => Some(EngineType::LlamaCpp),
         "strata" => Some(EngineType::Strata),
         "infernix" => Some(EngineType::Infernix),
+        "basalt" => Some(EngineType::Basalt),
         _ => None,
     }
 }
@@ -475,6 +476,7 @@ mod tests {
         assert_eq!(parse_engine_type("vllm"), Some(EngineType::Vllm));
         assert_eq!(parse_engine_type("Strata"), Some(EngineType::Strata));
         assert_eq!(parse_engine_type("INFERnix"), Some(EngineType::Infernix));
+        assert_eq!(parse_engine_type("Basalt"), Some(EngineType::Basalt));
         assert_eq!(parse_engine_type("llama.cpp"), Some(EngineType::LlamaCpp));
         assert_eq!(parse_engine_type("llamacpp"), Some(EngineType::LlamaCpp));
         assert_eq!(parse_engine_type(" ollama "), None);

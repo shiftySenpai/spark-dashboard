@@ -12,6 +12,7 @@ import {
   metricGroupName,
   shortGpuName,
   modelMetadataWarning,
+  apiKeySourceLabel,
   notReportedMessage,
 } from '../lib/format'
 import type { EngineType } from '../types/metrics'
@@ -140,7 +141,7 @@ describe('engineDescription', () => {
 describe('modelMetadataWarning', () => {
   it('warns only on the auth rejection, which the operator can fix dashboard-side', () => {
     expect(modelMetadataWarning('AuthRequired')).toBe(
-      'Engine requires authentication — configure the provider API key to read the model name.',
+      'Engine requires authentication — set its API key in Settings to read the model name.',
     )
   })
 
@@ -151,6 +152,21 @@ describe('modelMetadataWarning', () => {
     expect(modelMetadataWarning('Unavailable')).toBeNull()
     expect(modelMetadataWarning(null)).toBeNull()
     expect(modelMetadataWarning(undefined)).toBeNull()
+  })
+})
+
+describe('apiKeySourceLabel', () => {
+  it('names where the token in play came from', () => {
+    // A key read off the engine's own launch is the one the operator never
+    // typed, so it must not look like a stored setting.
+    expect(apiKeySourceLabel('discovered')).toBe('Read from the engine’s own configuration')
+    expect(apiKeySourceLabel('document')).toBe('Saved here')
+    expect(apiKeySourceLabel('operator')).toBe('From a start-up flag')
+  })
+
+  it('says nothing when the engine is polled unauthenticated', () => {
+    expect(apiKeySourceLabel(null)).toBeNull()
+    expect(apiKeySourceLabel(undefined)).toBeNull()
   })
 })
 

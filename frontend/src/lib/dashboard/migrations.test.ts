@@ -66,6 +66,65 @@ const MIGRATION_FIXTURES: MigrationFixture[] = [
       expect(document.pages[0].panels[1].binding).toEqual({ kind: 'gpu', index: 1 })
     },
   },
+  {
+    name: 'a v2 document, from before operator-stored engine keys',
+    // As the v2 build's serializer actually wrote it: a configured export
+    // section with the token as the server returns it, and pages whose
+    // geometry, bindings and windows are all explicit.
+    stored: {
+      version: 2,
+      pages: [
+        {
+          id: 'overview',
+          name: 'Overview',
+          source: { kind: 'all' },
+          panels: [
+            {
+              id: 'decode',
+              type: 'engine-decode-throughput',
+              geometry: { x: 0, y: 0, w: 6, h: 3 },
+              binding: { kind: 'engine', endpoint: 'http://127.0.0.1:18500' },
+              window: '15m',
+            },
+          ],
+        },
+        { id: 'empty', name: 'Empty', panels: [] },
+      ],
+      export: {
+        hec: {
+          url: 'https://splunk.example.com:8088/services/collector',
+          token: '…-abc',
+          index: 'metrics',
+          events_index: 'main',
+        },
+      },
+    },
+    from: 2,
+    expect: (document) => {
+      // Parsing only accepts this build's version, so reaching here at all is
+      // the proof the step walked the document to 3; what is asserted below is
+      // that it carried the operator's data across untouched.
+      expect(document.version).toBe(DASHBOARD_SCHEMA_VERSION)
+      expect(document.pages[0].source).toEqual({ kind: 'all' })
+      expect(document.pages[0].panels[0]).toEqual({
+        id: 'decode',
+        type: 'engine-decode-throughput',
+        geometry: { x: 0, y: 0, w: 6, h: 3 },
+        binding: { kind: 'engine', endpoint: 'http://127.0.0.1:18500' },
+        window: '15m',
+      })
+      expect(document.pages[1].panels).toEqual([])
+      expect(document.export).toEqual({
+        url: 'https://splunk.example.com:8088/services/collector',
+        token: '…-abc',
+        index: 'metrics',
+        events_index: 'main',
+      })
+      // Nothing to invent: v2 had no engine keys, so a migrated document is
+      // exactly what the CLI-only deployment still is.
+      expect(document.engines).toBeUndefined()
+    },
+  },
 ]
 
 /** A stand-in migration, so the runner's chaining is covered before there is a real one. */

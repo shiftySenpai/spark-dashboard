@@ -1,5 +1,5 @@
 import type { EngineIdentity } from '@/lib/identity'
-import type { EngineType, MetricGroup, ModelMetadataError } from '@/types/metrics'
+import type { ApiKeySource, EngineType, MetricGroup, ModelMetadataError } from '@/types/metrics'
 
 const KIB = 1024
 const MIB = 1024 * 1024
@@ -294,7 +294,29 @@ export function modelMetadataWarning(
   error: ModelMetadataError | null | undefined,
 ): string | null {
   if (error !== 'AuthRequired') return null
-  return 'Engine requires authentication — configure the provider API key to read the model name.'
+  return 'Engine requires authentication — set its API key in Settings to read the model name.'
+}
+
+/**
+ * Where the token an engine is being polled with came from, in words.
+ *
+ * The distinction matters because one of the three is not a choice the operator
+ * made: a key read off the engine's own launch (Strata's front keeps it in the
+ * config file it was started with) is used silently, so the Settings dialog has
+ * to say so rather than presenting it as a stored key. Null means the engine is
+ * polled unauthenticated — nothing to explain.
+ */
+export function apiKeySourceLabel(source: ApiKeySource | null | undefined): string | null {
+  switch (source) {
+    case 'discovered':
+      return 'Read from the engine’s own configuration'
+    case 'document':
+      return 'Saved here'
+    case 'operator':
+      return 'From a start-up flag'
+    default:
+      return null
+  }
 }
 
 /** Apply a formatter to a nullable metric, rendering '--' when absent.

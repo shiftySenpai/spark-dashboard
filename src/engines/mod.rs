@@ -1,12 +1,15 @@
 pub mod detector;
 pub mod histogram;
 pub mod infernix;
+pub mod keys;
 pub mod llama_cpp;
 pub mod prometheus;
 pub mod request_log;
 pub mod strata;
 pub mod vllm;
 pub mod warmup;
+
+pub use keys::SharedEngineKeys;
 
 use async_trait::async_trait;
 use std::collections::{BTreeSet, HashMap};
@@ -338,6 +341,12 @@ pub struct EngineSnapshot {
     pub metrics_disabled: bool,
     pub recent_requests: Vec<RecentRequest>,
     pub deployment_mode: DeploymentMode,
+    /// Where the bearer token this engine is polled with came from, or `None`
+    /// when it is polled unauthenticated. The token itself never crosses the
+    /// wire; this lets the Settings dialog say “auto-detected from the engine”
+    /// rather than implying the operator configured a key.
+    #[serde(default)]
+    pub api_key_source: Option<ApiKeySource>,
     /// Indexes of the GPU(s) this engine was observed running on, derived by
     /// matching `pids` against NVML's per-device compute-process lists.
     /// Empty = unknown (NVML unavailable, empty process lists, engine not on
@@ -405,8 +414,41 @@ const MODEL_REFRESH_INTERVAL: Duration = Duration::from_secs(600);
 /// recovering a still-starting engine reasonably quickly.
 const MODEL_UNRESOLVED_RETRY: Duration = Duration::from_secs(30);
 
+/// Where the bearer token an engine is polled with came from. Serialized on the
+/// snapshot (`lowercase`) so the UI can name the source; the token itself is
+/// never serialized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApiKeySource {
+    /// `--engine-api-key` / `--provider-api-key` (or their env vars).
+    Operator,
+    /// Typed into the Settings dialog and stored in the dashboard's key file.
+    Document,
+    /// Read from the engine's own launch — Strata's front keeps its `/metrics`
+    /// behind the key in the config file it was started with.
+    Discovered,
+}
+
 pub struct EngineState {
     pub adapter: Box<dyn EngineAdapter>,
+    /// The bearer token the current adapter authenticates with. Internal only —
+    /// never serialized; the *source* is what travels to the UI.
+    pub api_key: Option<String>,
+    /// Where that token came from, so the UI can label an auto-detected key
+    /// instead of implying the operator configured it.
+    pub api_key_source: Option<ApiKeySource>,
+    /// A token this engine refused as unauthorized.
+    ///
+    /// Priority says a saved key outranks a discovered one, which is the right
+    /// rule until the saved key is *wrong*: it then outranks the working key
+    /// forever, and silently, because the ladder never looks at what the engine
+    /// answered. One stale paste in the Settings dialog is all it takes — and
+    /// `--config` discovery keeps finding the real key the whole time. This is
+    /// the one piece of the engine's answer that reaches the ladder.
+    pub rejected_key: Option<String>,
+    /// Model identity from the launch command line, kept so an adapter rebuilt
+    /// after a key change still has the same fallback it started with.
+    pub model_hint: Option<String>,
     pub consecutive_failures: u32,
     pub last_seen: Instant,
     pub status: EngineStatus,
@@ -440,6 +482,10 @@ impl EngineState {
     pub fn new(adapter: Box<dyn EngineAdapter>, deployment_mode: DeploymentMode) -> Self {
         Self {
             adapter,
+            api_key: None,
+            api_key_source: None,
+            rejected_key: None,
+            model_hint: None,
             consecutive_failures: 0,
             last_seen: Instant::now(),
             status: EngineStatus::Running,
@@ -489,6 +535,17 @@ impl EngineState {
         let now = Instant::now();
         self.model_attempted_at = Some(now);
         self.model_metadata_error = resolution.metadata_error;
+        // A refusal is about the credential, not about model metadata, so it is
+        // recorded here only as the token that got refused.
+        //
+        // Deliberately never cleared by a later success: that would hand the
+        // place back to the refused key on the next tick and start the 401 again,
+        // every tick, forever. It falls out of use instead — a key the operator
+        // edits or deletes no longer matches what is remembered, and an engine
+        // that goes away loses the verdict with the rest of its state.
+        if resolution.metadata_error == Some(ModelMetadataError::AuthRequired) {
+            self.rejected_key = self.api_key.clone();
+        }
         if resolution.model.is_some() {
             self.cached_model = resolution.model;
             self.model_fetched_at = Some(now);
@@ -550,6 +607,7 @@ impl EngineState {
             metrics_disabled: false,
             recent_requests: Vec::new(),
             deployment_mode: self.deployment_mode.clone(),
+            api_key_source: self.api_key_source,
             gpu_indexes: Vec::new(),
             pids: self.pids.clone(),
             container_id: self.container_id.clone(),
@@ -589,7 +647,10 @@ fn clear_stale_pids(
 pub struct EngineOverride {
     pub engine_type: EngineType,
     pub endpoint: String,
-    /// Optional bearer token for an auth-gated endpoint. Never printed.
+    /// Optional bearer token for an auth-gated endpoint. Never printed. Kept
+    /// for the startup log only — the collector resolves the key to use per
+    /// endpoint itself (Settings dialog, then these flags, then the engine's
+    /// own launch), so it never reads this back.
     pub api_key: Option<String>,
 }
 
@@ -651,6 +712,52 @@ impl ApiKeyResolver {
 // Adapter factory
 // ---------------------------------------------------------------------------
 
+/// Where the bearer token to poll `endpoint` with comes from.
+///
+/// Newest intent first: a key typed into the Settings dialog beats a launch
+/// flag, which beats a key read off the engine's own command line. The last one
+/// is a convenience for a local engine the dashboard has no other relationship
+/// with, so anything the operator states explicitly outranks it.
+pub async fn resolve_api_key(
+    document_keys: &SharedEngineKeys,
+    operator_keys: &ApiKeyResolver,
+    endpoint: &str,
+    discovered: Option<&str>,
+    rejected: Option<&str>,
+) -> (Option<String>, Option<ApiKeySource>) {
+    let candidates = [
+        document_keys
+            .read()
+            .await
+            .get(endpoint)
+            .cloned()
+            .map(|key| (key, ApiKeySource::Document)),
+        operator_keys
+            .resolve(endpoint)
+            .map(|key| (key, ApiKeySource::Operator)),
+        discovered.map(|key| (key.to_string(), ApiKeySource::Discovered)),
+    ];
+
+    // Priority is intent, so it still decides the order — with one exception the
+    // order alone cannot express: a credential the engine has already refused
+    // does not get to keep its place ahead of a candidate that works.
+    let mut refused = None;
+    for (key, source) in candidates.into_iter().flatten() {
+        if rejected == Some(key.as_str()) {
+            // Kept as the last resort so a lone wrong key is still reported as
+            // "Saved here": polling it unauthenticated would tell the operator
+            // no key is configured, which is the more misleading of the two.
+            refused = Some((key, source));
+            continue;
+        }
+        return (Some(key), Some(source));
+    }
+    match refused {
+        Some((key, source)) => (Some(key), Some(source)),
+        None => (None, None),
+    }
+}
+
 pub fn create_adapter(
     engine_type: EngineType,
     endpoint: String,
@@ -665,7 +772,9 @@ pub fn create_adapter(
         EngineType::LlamaCpp => Box::new(llama_cpp::LlamaCppAdapter::new(
             client, endpoint, model_hint, api_key,
         )),
-        EngineType::Strata => Box::new(strata::StrataAdapter::new(client, endpoint, model_hint)),
+        EngineType::Strata => Box::new(strata::StrataAdapter::new(
+            client, endpoint, model_hint, api_key,
+        )),
         EngineType::Infernix => Box::new(infernix::InfernixAdapter::new(
             client, endpoint, model_hint, api_key,
         )),
@@ -719,6 +828,7 @@ pub async fn engine_collector_loop(
     shared_snapshots: Arc<RwLock<Vec<EngineSnapshot>>>,
     overrides: Vec<EngineOverride>,
     api_keys: ApiKeyResolver,
+    document_keys: SharedEngineKeys,
 ) {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
@@ -739,15 +849,20 @@ pub async fn engine_collector_loop(
 
     // Seed manual overrides into the engine map at startup (D-12)
     for ov in &overrides {
+        let (api_key, api_key_source) =
+            resolve_api_key(&document_keys, &api_keys, &ov.endpoint, None, None).await;
         let adapter = create_adapter(
             ov.engine_type.clone(),
             ov.endpoint.clone(),
             client.clone(),
             None,
-            ov.api_key.clone(),
+            api_key.clone(),
         );
         let key = (ov.engine_type.clone(), ov.endpoint.clone());
-        engine_map.insert(key, EngineState::new(adapter, DeploymentMode::Native));
+        let mut state = EngineState::new(adapter, DeploymentMode::Native);
+        state.api_key = api_key;
+        state.api_key_source = api_key_source;
+        engine_map.insert(key, state);
         tracing::info!(
             "Manual engine override registered: {} at {}",
             ov.engine_type,
@@ -757,6 +872,11 @@ pub async fn engine_collector_loop(
 
     let mut detection_interval = tokio::time::interval(Duration::from_secs(5));
     let mut poll_interval = tokio::time::interval(Duration::from_secs(1));
+    // What each engine's own launch revealed about its key, kept across ticks:
+    // a detection pass that comes back cmd-less (or an engine whose config file
+    // is briefly unreadable) must not drop a working key and silently blind the
+    // panel.
+    let mut discovered_keys: HashMap<String, String> = HashMap::new();
 
     loop {
         tokio::select! {
@@ -786,6 +906,12 @@ pub async fn engine_collector_loop(
 
                 let detected = detector::detect_engines(&sys, &client).await;
 
+                for d in &detected {
+                    if let Some(key) = &d.api_key {
+                        discovered_keys.insert(d.endpoint.clone(), key.clone());
+                    }
+                }
+
                 // Add newly detected engines
                 for d in &detected {
                     let key = (d.engine_type.clone(), d.endpoint.clone());
@@ -795,7 +921,10 @@ pub async fn engine_collector_loop(
                             d.endpoint.clone(),
                             client.clone(),
                             d.served_model.clone(),
-                            api_keys.resolve(&d.endpoint),
+                            // The key is assigned by the reconcile pass below,
+                            // which every engine goes through — including one
+                            // that appears before its key is discoverable.
+                            None,
                         );
                         tracing::info!(
                             "Detected engine: {} at {} (model={:?})",
@@ -806,6 +935,7 @@ pub async fn engine_collector_loop(
                         let mut state =
                             EngineState::new(adapter, d.deployment_mode.clone());
                         state.container_id = d.container_id.clone();
+                        state.model_hint = d.served_model.clone();
                         state
                     });
                     // Refresh the PID set every detection tick — engines
@@ -827,6 +957,61 @@ pub async fn engine_collector_loop(
                         d.container_id.as_deref(),
                         d.log_file.as_deref(),
                     );
+                }
+
+                // Give every known engine the key it should be polled with
+                // today, and rebuild an adapter whose key changed. The Settings
+                // dialog can add, change or revoke a key at any time, and an
+                // adapter built with the old one would otherwise keep 401-ing
+                // (or keep authenticating after a revoke) until the dashboard
+                // restarted. An adapter carries no counters of its own worth
+                // keeping — llama.cpp's deltas and Strata's history cursor
+                // rebuild from the next two polls.
+                for ((_type, endpoint), state) in engine_map.iter_mut() {
+                    let (api_key, api_key_source) = resolve_api_key(
+                        &document_keys,
+                        &api_keys,
+                        endpoint,
+                        discovered_keys.get(endpoint).map(String::as_str),
+                        state.rejected_key.as_deref(),
+                    )
+                    .await;
+                    // Both halves decide, not just the token: revoking a saved
+                    // key that happens to equal the discovered one changes no
+                    // byte of the credential, and an adapter compared on the
+                    // token alone would go on claiming "saved here" for a key
+                    // the operator just deleted.
+                    if state.api_key == api_key && state.api_key_source == api_key_source {
+                        continue;
+                    }
+                    // A new credential invalidates what the old one proved:
+                    // `/v1/models` is cached for 10 minutes, so without this a
+                    // key that was just changed — or demoted — is never
+                    // re-presented to the engine, and the refusal that would
+                    // name it stays invisible for the whole cache window.
+                    state.invalidate_model_cache();
+                    // A demotion is the one change the row cannot show on its
+                    // own — it reads as a key that came from somewhere else —
+                    // so it says so in the log, once per change rather than
+                    // every tick.
+                    if state.rejected_key.is_some() && api_key != state.rejected_key {
+                        tracing::warn!(
+                            "Engine at {} refused the API key it was saved with; polling with {:?} instead",
+                            endpoint,
+                            api_key_source
+                        );
+                    }
+                    let (engine_type, model_hint) =
+                        (state.adapter.engine_type(), state.model_hint.clone());
+                    state.adapter = create_adapter(
+                        engine_type,
+                        endpoint.clone(),
+                        client.clone(),
+                        model_hint,
+                        api_key.clone(),
+                    );
+                    state.api_key = api_key;
+                    state.api_key_source = api_key_source;
                 }
 
                 // Engines absent from this pass (stopped, restarting, probe
@@ -1297,5 +1482,109 @@ mod tests {
         let snapshot = state_reporting(BTreeSet::new()).snapshot(EngineStatus::Running, None, None);
         let json = serde_json::to_value(&snapshot).unwrap();
         assert_eq!(json["metric_groups"], serde_json::json!([]));
+    }
+
+    fn saved_keys(pairs: &[(&str, &str)]) -> SharedEngineKeys {
+        let mut map = keys::EngineKeys::new();
+        for (endpoint, key) in pairs {
+            map.insert((*endpoint).to_string(), (*key).to_string());
+        }
+        Arc::new(RwLock::new(map))
+    }
+
+    #[tokio::test]
+    async fn a_key_the_engine_refused_does_not_keep_its_place() {
+        // The failure this exists for: a key pasted into the Settings dialog
+        // outranked the working one read from the engine's own launch, and
+        // nothing in the ladder could see that the engine disagreed — so a
+        // engine stayed Running-without-metrics until the operator found the
+        // stale entry by hand.
+        let keys = saved_keys(&[("http://e:18500", "stale-paste")]);
+        let (key, source) = resolve_api_key(
+            &keys,
+            &ApiKeyResolver::from_pairs(&[], &[], None),
+            "http://e:18500",
+            Some("from-config"),
+            Some("stale-paste"),
+        )
+        .await;
+        assert_eq!(key.as_deref(), Some("from-config"));
+        assert_eq!(source, Some(ApiKeySource::Discovered));
+    }
+
+    #[tokio::test]
+    async fn an_operator_flag_still_outranks_discovery_when_only_the_saved_key_failed() {
+        let keys = saved_keys(&[("http://e:18500", "stale-paste")]);
+        let operator = ApiKeyResolver::from_pairs(
+            &["http://e:18500".to_string()],
+            &["from-flag".to_string()],
+            None,
+        );
+        let (key, source) = resolve_api_key(
+            &keys,
+            &operator,
+            "http://e:18500",
+            Some("from-config"),
+            Some("stale-paste"),
+        )
+        .await;
+        assert_eq!(key.as_deref(), Some("from-flag"));
+        assert_eq!(source, Some(ApiKeySource::Operator));
+    }
+
+    #[tokio::test]
+    async fn a_refused_key_is_still_the_key_when_it_is_the_only_one() {
+        // Demoting to nothing would poll unauthenticated and label the row as
+        // having no key at all, which is the more misleading of the two answers.
+        let keys = saved_keys(&[("http://e:18500", "stale-paste")]);
+        let (key, source) = resolve_api_key(
+            &keys,
+            &ApiKeyResolver::from_pairs(&[], &[], None),
+            "http://e:18500",
+            None,
+            Some("stale-paste"),
+        )
+        .await;
+        assert_eq!(key.as_deref(), Some("stale-paste"));
+        assert_eq!(source, Some(ApiKeySource::Document));
+    }
+
+    #[tokio::test]
+    async fn priority_is_untouched_until_the_engine_objects() {
+        let keys = saved_keys(&[("http://e:18500", "saved")]);
+        let (key, source) = resolve_api_key(
+            &keys,
+            &ApiKeyResolver::from_pairs(&[], &[], None),
+            "http://e:18500",
+            Some("discovered"),
+            None,
+        )
+        .await;
+        assert_eq!(key.as_deref(), Some("saved"));
+        assert_eq!(source, Some(ApiKeySource::Document));
+    }
+
+    #[test]
+    fn a_refused_model_fetch_remembers_which_token_was_refused() {
+        let mut state = EngineState::new(
+            Box::new(StubAdapter {
+                groups: BTreeSet::new(),
+            }),
+            DeploymentMode::Native,
+        );
+        state.api_key = Some("stale-paste".into());
+        state.cache_model(errored(None, ModelMetadataError::AuthRequired));
+        assert_eq!(state.rejected_key.as_deref(), Some("stale-paste"));
+
+        // A metadata failure that is not about the key names no one.
+        let mut state = EngineState::new(
+            Box::new(StubAdapter {
+                groups: BTreeSet::new(),
+            }),
+            DeploymentMode::Native,
+        );
+        state.api_key = Some("k".into());
+        state.cache_model(errored(None, ModelMetadataError::Unavailable));
+        assert_eq!(state.rejected_key, None);
     }
 }

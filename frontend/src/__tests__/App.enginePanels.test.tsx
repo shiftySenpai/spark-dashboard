@@ -367,7 +367,7 @@ describe('the engine panels on a grid page', () => {
   })
 
   const AUTH_WARNING =
-    'Engine requires authentication — configure the provider API key to read the model name.'
+    'Engine requires authentication — set its API key in Settings to read the model name.'
 
   it('warns beside the fallback name when /v1/models rejects the dashboard', async () => {
     // Issue #90: the engine's /v1/models is auth-gated and the dashboard has

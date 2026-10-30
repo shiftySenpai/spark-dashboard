@@ -310,12 +310,16 @@ values in `/etc/spark-dashboard/config.env` as `SPARK_DASHBOARD_ENGINE` and
 `SPARK_DASHBOARD_ENGINE_URL`; comma-separated engine and URL values are paired
 by position.
 
-For auth-gated deployments (e.g. vLLM started with `--api-key`), pass
-`--engine-api-key` (index-paired with `--engine-url`) or set
-`SPARK_DASHBOARD_PROVIDER_API_KEY` as a global fallback covering auto-detected
-engines too. Model info is resolved from `/v1/models` once and cached —
-re-resolved only on engine restart or every 10 minutes — so an auth-gated
-engine is no longer hit on every poll tick.
+For auth-gated deployments — vLLM started with `--api-key`, or
+[`strata serve --engine strata --api-key`](#engine-api-keys) — pass
+`--engine-api-key` (index-paired with `--engine-url`) for a specific endpoint,
+or set `SPARK_DASHBOARD_PROVIDER_API_KEY` as a fallback for endpoints nothing
+else covers. Keys are matched by endpoint URL, so a mixed host (one gated
+engine, two open ones, one of each reading a different token) works; see
+[Engine API keys](#engine-api-keys) for the order they are tried in, including
+the key a gated engine was started with. Model info is resolved from
+`/v1/models` once and cached — re-resolved only on engine restart or every 10
+minutes — so an auth-gated engine is no longer hit on every poll tick.
 
 ### Dashboard configuration API
 
@@ -323,6 +327,12 @@ The dashboard configuration is a single document shared by everyone who opens
 the instance, stored at `<state-dir>/dashboards.json`. The server keeps it as
 opaque bytes — it never parses or validates the contents, and enforces only a
 1 MiB size cap. Writes are atomic, and last write wins.
+
+The two things in it that are secrets — the HEC token and the engine API keys —
+are the one exception: they are lifted out of the document on write into their
+own `0600` files (`<state-dir>/engine-keys.json`, and the HEC token file the
+server names in its start-up log) and served back masked, so the shared layout
+file a browser round-trips never carries a credential.
 
 Both deployments arrange for `<state-dir>` to be `/var/lib/spark-dashboard`, the
 binary's default:
@@ -522,6 +532,42 @@ container logs are also forwarded to the `export.hec` target's
 forwarding keeps running with no viewers connected, so the index stays
 continuous; lines are batched once per second into a bounded buffer (oldest
 dropped).
+
+### Engine API keys
+
+Some engines answer `/health` to anyone and require `Authorization: Bearer
+<key>` for everything else — `strata serve --api-key` is one, vLLM started with
+`--api-key` is another. Without the key such an engine is detected and shows as
+**Running**, with no metrics and the model name read off its command line: the
+401 is the engine's own protection working as designed, so the dashboard labels
+the engine "requires authentication" instead of guessing.
+
+Which route needs a key differs by engine — llama.cpp gates `/metrics` but not
+`/v1/models`, vLLM does the opposite — so see
+[docs/engine-api-keys.md](docs/engine-api-keys.md) for the per-engine matrix and
+what each panel shows when no key is available.
+
+The **gear icon → Engines** pane is where a key goes. Keys are matched by
+endpoint URL, and the first one found for that endpoint wins:
+
+1. a key saved in the dialog (stored on the host at `<state-dir>/engine-keys.json`, mode `0600`),
+2. `--engine-api-key` / `SPARK_DASHBOARD_ENGINE_API_KEY` for that endpoint, or `SPARK_DASHBOARD_PROVIDER_API_KEY` as the fallback,
+3. the key the engine was started with — its `--api-key` flag, or the config file named by `--config`, when that key matches the `api_key` the engine's own `/health` reports.
+
+The third is why a correctly started Strata server needs nothing typed: the
+dashboard already runs as the user that owns `~/.strata/`, so it can read the
+same file the engine reads. It is labelled in the dialog — *"Read from the
+engine's own configuration"* — rather than presented as a key you configured,
+and it is only used when the engine itself says that is the token it expects.
+Anything else in that config file is ignored.
+
+- **The key never comes back over HTTP.** `GET /api/dashboard` answers a stored
+  key masked (`…abc`); saving that mask back means "keep it"; Remove drops the
+  endpoint from the saved set, which revokes it. The dashboard document on disk
+  holds no keys at all — only `<state-dir>/engine-keys.json` does, so that file
+  is what to back up and what to delete to revoke everything.
+- **A key is sent to one endpoint only:** the URL it is stored under.
+- **A new or changed key takes effect on the next poll**, not on the next restart.
 
 ### Splunk HEC export (opt-in)
 

@@ -14,13 +14,6 @@ import {
   type DashboardDocument,
 } from '@/lib/dashboard/schema'
 import type { SaveOutcome } from '@/lib/dashboard/client'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 
 const LIGHT_CLASS = {
@@ -32,9 +25,9 @@ const LIGHT_CLASS = {
 const FIELD_CLASS =
   'w-full rounded-md border border-white/10 bg-black/30 px-2.5 py-1.5 text-sm text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-white/25'
 
-interface ExportSettingsDialogProps {
+interface ExportSettingsSectionProps {
+  /** Only used to re-seed on the closed→open transition (see below). */
   open: boolean
-  onOpenChange: (open: boolean) => void
   /** The loaded configuration document; null until the first read resolves. */
   document: DashboardDocument | null
   /** Storage that cannot be written at all (the instance banner already says so). */
@@ -43,17 +36,16 @@ interface ExportSettingsDialogProps {
 }
 
 /**
- * The first global settings surface: the gear icon in the header opens this
- * dialog. SLO settings deliberately stay where they are (per engine/model,
+ * The Splunk HEC export pane of the Settings dialog (`SettingsDialog.tsx`).
+ * SLO settings deliberately stay where they are (per engine/model,
  * browser-local); this is the host-scoped surface (ADR 0001).
  */
-export function ExportSettingsDialog({
+export function ExportSettingsSection({
   open,
-  onOpenChange,
   document,
   readOnly,
   save,
-}: ExportSettingsDialogProps) {
+}: ExportSettingsSectionProps) {
   // Form state, seeded from the document on mount — but this component stays
   // mounted for the SPA's lifetime (only the popup unmounts), and it mounts
   // at app boot while `document` is still null, so the mount seed is almost
@@ -140,112 +132,103 @@ export function ExportSettingsDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Settings</DialogTitle>
-          <DialogDescription>Global settings for this dashboard instance.</DialogDescription>
-        </DialogHeader>
+    <section className="space-y-3">
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-semibold text-zinc-200">Export to Splunk</h2>
+        <span className="flex items-center gap-2">
+          <span className={`inline-block h-2 w-2 rounded-full ${LIGHT_CLASS[light]}`} />
+          <span className="text-xs text-zinc-400">{statusLineCopy(status)}</span>
+        </span>
+      </div>
+      {error && <p className="text-xs text-yellow-400">{error}</p>}
 
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-zinc-200">Export to Splunk</h2>
-            <span className="flex items-center gap-2">
-              <span className={`inline-block h-2 w-2 rounded-full ${LIGHT_CLASS[light]}`} />
-              <span className="text-xs text-zinc-400">{statusLineCopy(status)}</span>
+      <div className="grid gap-3">
+        <label className="grid gap-1 text-xs text-zinc-400">
+          HEC URL
+          <input
+            className={FIELD_CLASS}
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://splunk.example.com:8088/services/collector"
+            spellCheck={false}
+          />
+        </label>
+        <label className="grid gap-1 text-xs text-zinc-400">
+          HEC token
+          <input
+            className={FIELD_CLASS}
+            type="password"
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            placeholder={maskedToken ? token : 'paste the HEC token'}
+            spellCheck={false}
+          />
+          {maskedToken && (
+            <span className="text-[11px] text-zinc-500">
+              A token is stored; leave empty to keep it.
             </span>
-          </div>
-          {error && <p className="text-xs text-yellow-400">{error}</p>}
-
-          <div className="grid gap-3">
-            <label className="grid gap-1 text-xs text-zinc-400">
-              HEC URL
-              <input
-                className={FIELD_CLASS}
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://splunk.example.com:8088/services/collector"
-                spellCheck={false}
-              />
-            </label>
-            <label className="grid gap-1 text-xs text-zinc-400">
-              HEC token
-              <input
-                className={FIELD_CLASS}
-                type="password"
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                placeholder={maskedToken ? token : 'paste the HEC token'}
-                spellCheck={false}
-              />
-              {maskedToken && (
-                <span className="text-[11px] text-zinc-500">
-                  A token is stored; leave empty to keep it.
-                </span>
-              )}
-            </label>
-            <div className="grid grid-cols-2 gap-3">
-              <label className="grid gap-1 text-xs text-zinc-400">
-                Metrics index
-                <input
-                  className={FIELD_CLASS}
-                  value={index}
-                  onChange={(e) => setIndex(e.target.value)}
-                  spellCheck={false}
-                />
-              </label>
-              <label className="grid gap-1 text-xs text-zinc-400">
-                Events index
-                <input
-                  className={FIELD_CLASS}
-                  value={eventsIndex}
-                  onChange={(e) => setEventsIndex(e.target.value)}
-                  spellCheck={false}
-                />
-              </label>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={handleTest} disabled={testing}>
-              {testing ? 'Testing…' : 'Test connection'}
-            </Button>
-            <Button
-              size="sm"
-              onClick={handleSave}
-              disabled={saveState === 'saving' || urlEmpty || readOnly}
-            >
-              {saveState === 'saved' ? 'Saved' : 'Save'}
-            </Button>
-            {configured && (
-              <Button variant="outline" size="sm" onClick={handleDisable} disabled={readOnly}>
-                Disable export
-              </Button>
-            )}
-            {saveState === 'failed' && (
-              <span className="text-xs text-red-400">Save failed</span>
-            )}
-          </div>
-
-          {testResult && (
-            <p className="text-xs text-zinc-300">
-              {testOutcomeCopy(testResult.outcome, { url: url.trim() || undefined, index: testResult.index })}
-            </p>
           )}
+        </label>
+        <div className="grid grid-cols-2 gap-3">
+          <label className="grid gap-1 text-xs text-zinc-400">
+            Metrics index
+            <input
+              className={FIELD_CLASS}
+              value={index}
+              onChange={(e) => setIndex(e.target.value)}
+              spellCheck={false}
+            />
+          </label>
+          <label className="grid gap-1 text-xs text-zinc-400">
+            Events index
+            <input
+              className={FIELD_CLASS}
+              value={eventsIndex}
+              onChange={(e) => setEventsIndex(e.target.value)}
+              spellCheck={false}
+            />
+          </label>
+        </div>
+      </div>
 
-          <details className="text-xs text-zinc-500">
-            <summary className="cursor-pointer text-zinc-400">Splunk-side prerequisites</summary>
-            <ol className="mt-1 list-decimal space-y-0.5 pl-4">
-              <li>Splunk ≥ 8.0 (on-prem or Cloud).</li>
-              <li>The metrics index is a metrics-type index.</li>
-              <li>
-                A dedicated HEC token whose <code>indexes</code> allowlist includes the
-                configured index.
-              </li>
-            </ol>
-          </details>
-        </section>
-      </DialogContent>
-    </Dialog>
+      <div className="flex items-center gap-2">
+        <Button variant="outline" size="sm" onClick={handleTest} disabled={testing}>
+          {testing ? 'Testing…' : 'Test connection'}
+        </Button>
+        <Button
+          size="sm"
+          onClick={handleSave}
+          disabled={saveState === 'saving' || urlEmpty || readOnly}
+        >
+          {saveState === 'saved' ? 'Saved' : 'Save'}
+        </Button>
+        {configured && (
+          <Button variant="outline" size="sm" onClick={handleDisable} disabled={readOnly}>
+            Disable export
+          </Button>
+        )}
+        {saveState === 'failed' && (
+          <span className="text-xs text-red-400">Save failed</span>
+        )}
+      </div>
+
+      {testResult && (
+        <p className="text-xs text-zinc-300">
+          {testOutcomeCopy(testResult.outcome, { url: url.trim() || undefined, index: testResult.index })}
+        </p>
+      )}
+
+      <details className="text-xs text-zinc-500">
+        <summary className="cursor-pointer text-zinc-400">Splunk-side prerequisites</summary>
+        <ol className="mt-1 list-decimal space-y-0.5 pl-4">
+          <li>Splunk ≥ 8.0 (on-prem or Cloud).</li>
+          <li>The metrics index is a metrics-type index.</li>
+          <li>
+            A dedicated HEC token whose <code>indexes</code> allowlist includes the
+            configured index.
+          </li>
+        </ol>
+      </details>
+    </section>
   )
 }

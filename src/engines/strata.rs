@@ -31,8 +31,15 @@ use std::time::Duration;
 pub struct StrataAdapter {
     client: reqwest::Client,
     endpoint: String,
+    /// Optional bearer token. Strata's front serves with an API key by default
+    /// now (`--api-key` / `STRATA_API_KEY` / `"api_key"` in its config), and
+    /// when it does **every** API path — `/metrics` included — answers 401
+    /// while `/health` stays open. Without the token the engine therefore reads
+    /// as Running with no metrics at all. Applied harmlessly when unset.
+    api_key: Option<String>,
     /// Model identity recovered from the launch command line. Strata's
-    /// `/v1/models` answers openly, so this is only ever a fallback.
+    /// `/v1/models` answers openly unless it is key-gated, so this is
+    /// primarily a fallback.
     served_model: Option<String>,
     /// Finished requests seen by the last `/metrics` poll but not yet handed
     /// to the poll loop. Strata re-reports its last 12 requests every poll,
@@ -48,12 +55,25 @@ struct StrataPending {
 }
 
 impl StrataAdapter {
-    pub fn new(client: reqwest::Client, endpoint: String, served_model: Option<String>) -> Self {
+    pub fn new(
+        client: reqwest::Client,
+        endpoint: String,
+        served_model: Option<String>,
+        api_key: Option<String>,
+    ) -> Self {
         Self {
             client,
             endpoint,
+            api_key,
             served_model,
             pending: Mutex::new(StrataPending::default()),
+        }
+    }
+
+    fn auth(&self, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.api_key {
+            Some(key) => rb.bearer_auth(key),
+            None => rb,
         }
     }
 }
@@ -263,8 +283,7 @@ impl EngineAdapter for StrataAdapter {
 
     async fn health_check(&self) -> EngineStatus {
         match self
-            .client
-            .get(format!("{}/health", self.endpoint))
+            .auth(self.client.get(format!("{}/health", self.endpoint)))
             .timeout(Duration::from_secs(2))
             .send()
             .await
@@ -280,8 +299,7 @@ impl EngineAdapter for StrataAdapter {
         // open (no auth gate in the front), so a non-success is a genuine
         // unavailability; the command-line hint is only a fallback.
         let reply = match self
-            .client
-            .get(format!("{}/v1/models", self.endpoint))
+            .auth(self.client.get(format!("{}/v1/models", self.endpoint)))
             .timeout(Duration::from_secs(2))
             .send()
             .await
@@ -300,7 +318,13 @@ impl EngineAdapter for StrataAdapter {
                 );
                 return ModelResolution {
                     model: self.served_model.as_deref().map(display_model),
-                    metadata_error: Some(ModelMetadataError::Unavailable),
+                    // 401/403 is the key-gated front: actionable (configure the
+                    // engine's API key), so it is not reported as generic
+                    // unavailability. Same rule as the vLLM adapter.
+                    metadata_error: Some(match resp.status().as_u16() {
+                        401 | 403 => ModelMetadataError::AuthRequired,
+                        _ => ModelMetadataError::Unavailable,
+                    }),
                 };
             }
             Err(e) => {
@@ -326,8 +350,7 @@ impl EngineAdapter for StrataAdapter {
 
     async fn get_metrics(&self) -> Option<EngineMetrics> {
         let resp = self
-            .client
-            .get(format!("{}/metrics", self.endpoint))
+            .auth(self.client.get(format!("{}/metrics", self.endpoint)))
             .timeout(Duration::from_secs(2))
             .send()
             .await
@@ -528,6 +551,83 @@ mod tests {
         assert_eq!(m.ttft_ms, None);
         assert_eq!(m.per_request_tps, None);
         assert_eq!(m.total_requests, Some(0));
+    }
+
+    /// End-to-end through the HTTP surface, against the gate a key-configured
+    /// Strata front actually runs: `/health` open, `/metrics` and `/v1/models`
+    /// 401 without the bearer token. This is the regression the mapping tests
+    /// cannot see — a Strata front that answers 401 to everything but
+    /// `/health` used to show up as a Running engine with no metrics at all.
+    #[tokio::test]
+    async fn key_gated_front_needs_the_bearer_token() {
+        use axum::routing::get;
+        use axum::{http::HeaderMap, http::StatusCode, Router};
+
+        const KEY: &str = "test-key";
+        fn authorized(h: &HeaderMap) -> bool {
+            h.get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v == format!("Bearer {KEY}"))
+        }
+        async fn metrics(headers: HeaderMap) -> Result<String, StatusCode> {
+            if !authorized(&headers) {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
+            Ok(BASE.to_string())
+        }
+        async fn models(headers: HeaderMap) -> Result<&'static str, StatusCode> {
+            if !authorized(&headers) {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
+            Ok(r#"{"data":[{"id":"qwen3.8-flash-next-nvfp4-nvfp4"}]}"#)
+        }
+        async fn health() -> &'static str {
+            r#"{"status":"ok","api_key":true}"#
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new()
+                    .route("/health", get(health))
+                    .route("/metrics", get(metrics))
+                    .route("/v1/models", get(models)),
+            )
+            .await
+            .unwrap();
+        });
+        let endpoint = format!("http://{addr}");
+
+        let gated = StrataAdapter::new(
+            reqwest::Client::new(),
+            endpoint.clone(),
+            None,
+            Some(KEY.to_string()),
+        );
+        assert!(matches!(gated.health_check().await, EngineStatus::Running));
+        assert_eq!(
+            gated.get_metrics().await.map(|m| m.total_requests),
+            Some(Some(366))
+        );
+        let model = gated.get_model_info().await;
+        assert_eq!(
+            model.model.as_ref().map(|m| m.name.as_str()),
+            Some("qwen3.8-flash-next-nvfp4-nvfp4")
+        );
+        assert_eq!(model.metadata_error, None);
+
+        // Without the key: still "Running" (health is open — this is exactly
+        // the misleading state an operator sees), but no metrics, and the model
+        // gap is reported as the actionable auth error.
+        let blind = StrataAdapter::new(reqwest::Client::new(), endpoint, None, None);
+        assert!(matches!(blind.health_check().await, EngineStatus::Running));
+        assert_eq!(blind.get_metrics().await.map(|m| m.total_requests), None);
+        assert_eq!(
+            blind.get_model_info().await.metadata_error,
+            Some(ModelMetadataError::AuthRequired)
+        );
     }
 
     #[test]

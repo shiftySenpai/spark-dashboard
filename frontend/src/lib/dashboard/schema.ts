@@ -38,8 +38,10 @@ import { TIME_WINDOW_SECONDS, type TimeWindow } from '@/types/events'
  * is what makes rolling the dashboard back recoverable.
  *
  * - v2 added the optional per-page `source` (`lib/dashboard/pageSource`).
+ * - v3 added the optional `engines` section: API keys the operator stored for
+ *   engine front ends that serve `/metrics` behind a bearer token.
  */
-export const DASHBOARD_SCHEMA_VERSION = 2
+export const DASHBOARD_SCHEMA_VERSION = 3
 
 /** Defaults the exporter uses when the operator has not chosen an index. */
 export const DASHBOARD_DEFAULTS = {
@@ -58,6 +60,31 @@ export interface DashboardDocument {
   pages: DashboardPage[]
   /** Absent until the operator configures Splunk HEC export. Presence = enabled. */
   export?: HecExportConfig
+  /**
+   * Absent until the operator stores a key: no operator-configured keys at all,
+   * which is the state a CLI-only deployment stays in.
+   */
+  engines?: { endpoints: EngineEndpointKey[] }
+}
+
+/**
+ * One engine endpoint the operator has stored a key for, mirroring the
+ * server's view. The key is write-only like the HEC token: the server answers
+ * reads with it masked (`…f3a9`), and a save that sends it back masked or
+ * empty keeps the stored one.
+ */
+export interface EngineEndpointKey {
+  /**
+   * Engine base URL, e.g. `http://127.0.0.1:18500`. Kept exactly as stored —
+   * the server matches keys to endpoints by this string, so trimming or
+   * normalizing it would silently orphan the key it carries.
+   */
+  endpoint: string
+  /**
+   * What the server last returned: the stored key masked (`…f3a9`), or a value
+   * the operator typed. Masked or empty means "keep the stored key" on save.
+   */
+  api_key: string
 }
 
 /**
@@ -135,6 +162,8 @@ export function parseDashboardDocument(raw: unknown): DashboardDocument | null {
   const document: DashboardDocument = { version: DASHBOARD_SCHEMA_VERSION, pages: withUniqueIds(pages, 'page') }
   const hecExport = readHecExport(raw.export)
   if (hecExport) document.export = hecExport
+  const engines = readEngineKeys(raw.engines)
+  if (engines) document.engines = engines
 
   return document
 }
@@ -187,25 +216,38 @@ export function serializeDashboardDocument(document: DashboardDocument): string 
           export: {
             hec: {
               url: document.export.url,
-              token: tokenForSave(document.export.token),
+              token: secretForSave(document.export.token),
               index: document.export.index,
               events_index: document.export.events_index,
             },
+          },
+        }),
+    // Same rule as the export: absence is the unconfigured state, so a document
+    // with nothing in the section is written as though it had none.
+    ...(document.engines === undefined || document.engines.endpoints.length === 0
+      ? {}
+      : {
+          engines: {
+            endpoints: document.engines.endpoints.map((entry) => ({
+              endpoint: entry.endpoint,
+              api_key: secretForSave(entry.api_key),
+            })),
           },
         }),
   })
 }
 
 /**
- * The server stores the operator's real token; a masked value is the server's
- * display copy, not data. On save a masked token reverts to empty, which is
- * the server's "keep the stored token" encoding.
+ * The server stores the operator's real secret; a masked value is the server's
+ * display copy, not data. On save a masked secret reverts to empty, which is
+ * the server's "keep the stored one" encoding — for the HEC token and for an
+ * engine API key alike.
  *
- * ponytail: a token the operator literally typed starting with `…` is lost on
- * save; the server's own mask prefix is not a plausible token character.
+ * ponytail: a secret the operator literally typed starting with `…` is lost on
+ * save; the server's own mask prefix is not a plausible secret character.
  */
-function tokenForSave(token: string): string {
-  return token.startsWith(HEC_TOKEN_MASK_PREFIX) ? '' : token
+function secretForSave(secret: string): string {
+  return secret.startsWith(HEC_TOKEN_MASK_PREFIX) ? '' : secret
 }
 
 /**
@@ -224,6 +266,37 @@ function readHecExport(raw: unknown): HecExportConfig | undefined {
     index: typeof hec.index === 'string' && hec.index.length > 0 ? hec.index : 'metrics',
     events_index: typeof hec.events_index === 'string' && hec.events_index.length > 0 ? hec.events_index : 'main',
   }
+}
+
+/**
+ * Reads the `engines` section tolerantly: bad entries are skipped, and the
+ * section is dropped when nothing readable remains. Absent is a normal
+ * configuration, not a fault — it is the CLI-only deployment, where the
+ * operator has keys in flags rather than in the shared document.
+ *
+ * A masked `api_key` is kept as received rather than being treated as a real
+ * key: the UI shows it, and the save path turns it back into the empty
+ * keep-the-stored-key encoding. Rewriting it here would put the mask itself in
+ * front of the engine as a credential.
+ */
+function readEngineKeys(raw: unknown): DashboardDocument['engines'] {
+  if (!isRecord(raw) || !Array.isArray(raw.endpoints)) return undefined
+
+  const endpoints: EngineEndpointKey[] = []
+  for (const entry of raw.endpoints) {
+    if (
+      !isRecord(entry) ||
+      typeof entry.endpoint !== 'string' ||
+      typeof entry.api_key !== 'string'
+    ) {
+      continue
+    }
+    // Rebuilt field by field rather than passed through, so a stray key from a
+    // hand-edited document cannot survive a parse and then vanish on save.
+    endpoints.push({ endpoint: entry.endpoint, api_key: entry.api_key })
+  }
+
+  return endpoints.length > 0 ? { endpoints } : undefined
 }
 
 /** What the panel's header reads: the operator's title, or the type's default. */

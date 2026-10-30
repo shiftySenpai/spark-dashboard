@@ -9,7 +9,7 @@ import { MetricsStoreProvider } from './hooks/MetricsStoreProvider'
 import { AppHeader } from './components/AppHeader'
 import { ConfigurationNotices } from './components/ConfigurationNotices'
 import { VersionBadge } from './components/VersionBadge'
-import { ExportSettingsDialog } from './components/ExportSettingsDialog'
+import { SettingsDialog } from './components/SettingsDialog'
 import { EngineStatusStrip } from './components/EngineStatusStrip'
 import { HecStatusDot } from './components/HecStatusDot'
 import { GridPageEditor } from './components/grid/GridPageEditor'
@@ -108,7 +108,7 @@ function DashboardPageView({ pageId }: { pageId: string | null }) {
         }
       />
 
-      <ExportSettingsDialog
+      <SettingsDialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
         document={document}

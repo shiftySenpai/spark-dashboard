@@ -1295,6 +1295,7 @@ mod tests {
 
     fn engine_with(active: Option<u64>, queued: Option<u64>) -> EngineSnapshot {
         EngineSnapshot {
+            api_key_source: None,
             metric_groups: crate::engines::MetricGroup::all(),
             engine_type: EngineType::Vllm,
             endpoint: "http://127.0.0.1:8000".into(),

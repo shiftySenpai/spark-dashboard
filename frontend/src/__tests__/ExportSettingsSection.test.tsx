@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { ExportSettingsDialog } from '@/components/ExportSettingsDialog'
+import { ExportSettingsSection } from '@/components/ExportSettingsSection'
 import type { DashboardDocument } from '@/lib/dashboard/schema'
 
 /** The document as the server hands it back: token masked. */
@@ -40,13 +40,12 @@ function serveExport(
 }
 
 function renderDialog(
-  props: Partial<React.ComponentProps<typeof ExportSettingsDialog>> = {},
+  props: Partial<React.ComponentProps<typeof ExportSettingsSection>> = {},
 ) {
   const save = vi.fn().mockResolvedValue('saved' as const)
   const utils = render(
-    <ExportSettingsDialog
+    <ExportSettingsSection
       open
-      onOpenChange={vi.fn()}
       document={documentWithExport}
       readOnly={false}
       save={save}
@@ -73,20 +72,20 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('ExportSettingsDialog', () => {
+describe('ExportSettingsSection', () => {
   // Regression: the dialog mounts at app boot with document=null and stays
   // mounted; opening it after the stored document arrives must show the
   // stored values, not the boot-time defaults the useState seeds captured.
   it('re-seeds the stored values on open when the document loads after mount', () => {
     serveExport(exportingStatus)
-    const props = { onOpenChange: vi.fn(), readOnly: false, save: vi.fn().mockResolvedValue('saved' as const) }
+    const props = { readOnly: false, save: vi.fn().mockResolvedValue('saved' as const) }
     const { rerender } = render(
-      <ExportSettingsDialog open={false} document={null} {...props} />,
+      <ExportSettingsSection open={false} document={null} {...props} />,
     )
 
     // The stored document arrives while the dialog is closed.
     rerender(
-      <ExportSettingsDialog
+      <ExportSettingsSection
         open={false}
         document={{ ...documentWithExport, export: { ...documentWithExport.export!, index: 'ai-perf' } }}
         {...props}
@@ -94,7 +93,7 @@ describe('ExportSettingsDialog', () => {
     )
 
     // Open: the fields must show what is stored, not the defaults.
-    rerender(<ExportSettingsDialog open document={{ ...documentWithExport, export: { ...documentWithExport.export!, index: 'ai-perf' } }} {...props} />)
+    rerender(<ExportSettingsSection open document={{ ...documentWithExport, export: { ...documentWithExport.export!, index: 'ai-perf' } }} {...props} />)
 
     expect(screen.getByLabelText(/HEC URL/i)).toHaveValue(documentWithExport.export?.url)
     expect(screen.getByLabelText(/Metrics index/i)).toHaveValue('ai-perf')
@@ -243,10 +242,9 @@ describe('ExportSettingsDialog', () => {
     vi.useFakeTimers()
     const fetchMock = serveExport(exportingStatus)
     const { rerender } = render(
-      <ExportSettingsDialog
+      <ExportSettingsSection
         open
-        onOpenChange={vi.fn()}
-        document={documentWithExport}
+          document={documentWithExport}
         readOnly={false}
         save={vi.fn().mockResolvedValue('saved' as const)}
       />,
@@ -263,10 +261,9 @@ describe('ExportSettingsDialog', () => {
 
     // Closed: the effect cleans up and nothing further polls.
     rerender(
-      <ExportSettingsDialog
+      <ExportSettingsSection
         open={false}
-        onOpenChange={vi.fn()}
-        document={documentWithExport}
+          document={documentWithExport}
         readOnly={false}
         save={vi.fn().mockResolvedValue('saved' as const)}
       />,

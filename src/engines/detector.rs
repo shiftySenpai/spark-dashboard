@@ -1,10 +1,12 @@
 use super::{DeploymentMode, EngineType};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// A candidate engine discovered by the detection layers.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DetectedEngine {
     pub engine_type: EngineType,
     pub endpoint: String,
@@ -28,6 +30,93 @@ pub struct DetectedEngine {
     /// the launch command line carries one. Feeds the per-request log tail for
     /// natively-detected engines, which have no container logs to read.
     pub log_file: Option<String>,
+    /// Bearer token discovered from the engine's own launch (command line or
+    /// the config file it points at) — used only when the operator configured
+    /// no key for this endpoint. `None` for engines that publish no key this
+    /// way, and for an engine that serves without one.
+    pub api_key: Option<String>,
+}
+
+// Manual Debug so a discovered token cannot reach a log line through `{:?}`
+// (same rule as `EngineOverride`).
+impl std::fmt::Debug for DetectedEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DetectedEngine")
+            .field("engine_type", &self.engine_type)
+            .field("endpoint", &self.endpoint)
+            .field("deployment_mode", &self.deployment_mode)
+            .field("served_model", &self.served_model)
+            .field("pids", &self.pids)
+            .field("container_id", &self.container_id)
+            .field("log_file", &self.log_file)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+/// The value that follows `flag` (or that follows `flag=`) on a command line.
+fn flag_value(args: &[OsString], flag: &str) -> Option<String> {
+    let prefix = format!("{flag}=");
+    let mut next = false;
+    for arg in args {
+        let Some(arg) = arg.to_str() else { continue };
+        if next && !arg.starts_with('-') {
+            return Some(arg.to_string());
+        }
+        next = arg == flag;
+        if let Some(val) = arg.strip_prefix(&prefix) {
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// The bearer token an engine was told to serve with, read from its own launch.
+///
+/// Strata's desktop app starts its front with `--api-key` or — the case that
+/// matters — with `--config <instance.json>` carrying the key. `/health` stays
+/// open while every API path (`/metrics` included) answers 401 without it, so
+/// an engine found this way would otherwise sit at Running-without-metrics
+/// forever. That config is the engine's own file, owned by the same user as the
+/// dashboard, so reading it asks for no more trust than reading the command
+/// line we already parsed — and the value is never logged.
+///
+/// `"none"` is Strata's explicit serve-without-a-key choice, never a key.
+fn parse_api_key_from_args(args: &[OsString], pid: u32) -> Option<String> {
+    let from_value = |value: &str| {
+        let value = value.trim();
+        (!value.is_empty() && !value.eq_ignore_ascii_case("none")).then(|| value.to_string())
+    };
+    if let Some(key) = flag_value(args, "--api-key")
+        .as_deref()
+        .and_then(from_value)
+    {
+        return Some(key);
+    }
+    let config = flag_value(args, "--config")?;
+    // A relative `--config` belongs to the engine's cwd, not ours.
+    let path = std::path::Path::new(&config);
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::path::Path::new("/proc")
+            .join(pid.to_string())
+            .join("cwd")
+            .join(path)
+    };
+    let raw = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    match value.get("api_key")? {
+        serde_json::Value::String(key) => from_value(key),
+        // A key list is Strata's multi-key form; any one of them authenticates.
+        serde_json::Value::Array(keys) => keys
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .find_map(from_value),
+        _ => None,
+    }
 }
 
 /// Known engine binaries and their default ports.
@@ -183,6 +272,46 @@ fn docker_endpoint(port: Option<&str>) -> (String, bool) {
     }
 }
 
+/// True for a spark-dashboard process — this one or another instance — so an
+/// engine scan never reports the monitor as an engine. `--engine strata
+/// --port 8080` is itself a command line that reads as a Strata engine, and a
+/// dashboard endpoint answers `/health` with 200, so a false positive here
+/// shows up as exactly the state an operator cannot explain: a Running engine
+/// whose metrics never arrive.
+///
+/// `std::process::id()` alone is not enough: sysinfo enumerates every thread as
+/// its own process view carrying the parent's argv, so the worker threads still
+/// match. `argv[0]` is compared as a file instead, which covers the main
+/// process and all of its thread views, plus a second instance started from a
+/// different build (a dev run next to the packaged service). The basename check
+/// first keeps path resolution off every unrelated process on the host.
+fn is_dashboard_process(cmd: &[OsString]) -> bool {
+    static SELF_EXE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let self_exe = SELF_EXE.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.canonicalize().ok())
+    });
+    let Some(argv0) = cmd.first() else {
+        return false;
+    };
+    let path = std::path::Path::new(argv0.as_os_str());
+    let name = path.file_name();
+    if name == Some(OsStr::new(env!("CARGO_PKG_NAME"))) {
+        return true;
+    }
+    let Some(self_exe) = self_exe.as_deref() else {
+        return false;
+    };
+    if name != self_exe.file_name() {
+        return false;
+    }
+    // A relative `argv[0]` resolves against *our* cwd, which is only the right
+    // cwd when the candidate really is us; anything else just fails to resolve
+    // and is kept as a candidate.
+    path.canonicalize().is_ok_and(|p| p == self_exe)
+}
+
 // ---------------------------------------------------------------------------
 // Layer 1: Process scan
 // ---------------------------------------------------------------------------
@@ -211,11 +340,14 @@ fn detect_by_process(sys: &sysinfo::System) -> Vec<DetectedEngine> {
                 .processes()
                 .values()
                 .filter(|p| {
-                    p.cmd().iter().any(|arg| {
-                        arg.to_str()
-                            .map(|s| cmdline_matches_engine(s, engine_type))
-                            .unwrap_or(false)
-                    })
+                    // Never match a dashboard process: its own
+                    // `--engine strata` override flags read as an engine.
+                    !is_dashboard_process(p.cmd())
+                        && p.cmd().iter().any(|arg| {
+                            arg.to_str()
+                                .map(|s| cmdline_matches_engine(s, engine_type))
+                                .unwrap_or(false)
+                        })
                 })
                 .collect();
             // Union, not replace: for Strata both scans hit different
@@ -258,8 +390,20 @@ fn detect_by_process(sys: &sysinfo::System) -> Vec<DetectedEngine> {
                 EngineType::Infernix => None,
             };
             let pid = p.pid().as_u32();
+            // The bearer token an engine serves with lives in whichever process
+            // carries the launch flags — for Strata that is the Python front,
+            // which is not necessarily the first process to establish this
+            // endpoint (its helpers share the cmdline shape without the config
+            // path), so a slot that already has a key keeps it and one that
+            // does not takes the first one found.
+            let api_key = parse_api_key_from_args(&cmd, pid);
             match seen_endpoints.get(&endpoint) {
-                Some(&slot) => detected[slot].pids.push(pid),
+                Some(&slot) => {
+                    detected[slot].pids.push(pid);
+                    if detected[slot].api_key.is_none() {
+                        detected[slot].api_key = api_key;
+                    }
+                }
                 None => {
                     seen_endpoints.insert(endpoint.clone(), detected.len());
                     detected.push(DetectedEngine {
@@ -270,6 +414,7 @@ fn detect_by_process(sys: &sysinfo::System) -> Vec<DetectedEngine> {
                         pids: vec![pid],
                         container_id: None,
                         log_file: parse_log_file_from_args(&cmd),
+                        api_key,
                     });
                 }
             }
@@ -345,9 +490,6 @@ fn read_proc_cmdline(_pid: u32) -> Option<Vec<OsString>> {
     None
 }
 
-/// Parse `--port` and `--host` from a process's command-line arguments.
-/// Returns a constructed endpoint if at least `--port` is found, otherwise
-/// falls back to the default.
 fn parse_endpoint_from_args(args: &[OsString], default_endpoint: &str) -> Option<String> {
     let args: Vec<String> = args
         .iter()
@@ -685,6 +827,7 @@ pub async fn detect_docker_engines() -> Vec<DetectedEngine> {
             pids,
             container_id: container.id.clone(),
             log_file: None,
+            api_key: None,
         });
     }
 
@@ -1068,6 +1211,7 @@ mod tests {
             pids: pids.to_vec(),
             container_id: None,
             log_file: None,
+            api_key: None,
         }
     }
 
@@ -1184,6 +1328,48 @@ mod tests {
         );
     }
 
+    /// The dashboard must never appear as an engine — not this process, and not
+    /// a second instance. sysinfo reports each thread as its own process view
+    /// carrying the same argv, so a PID comparison alone leaves them behind, and
+    /// a `--engine strata` launch then surfaces a dashboard as a Running engine
+    /// on its own port.
+    #[test]
+    fn dashboard_processes_are_never_engines() {
+        let exe = std::env::current_exe().unwrap();
+        assert!(is_dashboard_process(&[exe.clone().into_os_string()]));
+        // same file, spelled relative to cwd (how a `target/debug/...` launch
+        // arrives in argv[0])
+        let relative = std::path::absolute(&exe)
+            .unwrap()
+            .strip_prefix(std::env::current_dir().unwrap())
+            .expect("test binary under cwd")
+            .to_path_buf();
+        assert!(is_dashboard_process(&[
+            relative.into_os_string(),
+            "--engine".into(),
+            "strata".into(),
+        ]));
+        assert!(is_dashboard_process(&[
+            exe.clone().into_os_string(),
+            "--port".into(),
+            "8080".into()
+        ]));
+        // a different build of the dashboard (the packaged service next to a
+        // dev run) is still not an engine
+        assert!(is_dashboard_process(&[
+            "/usr/local/bin/spark-dashboard".into(),
+            "--engine".into(),
+            "strata".into()
+        ]));
+        // an engine launch, and a binary that merely looks like ours
+        assert!(!is_dashboard_process(&[
+            "/home/splunk/.strata/engine/strata".into(),
+            "--serve".into()
+        ]));
+        assert!(!is_dashboard_process(&["spark-dashboard-not-us".into()]));
+        assert!(!is_dashboard_process(&[]));
+    }
+
     #[test]
     fn cmdline_matches_engine_is_engine_specific() {
         assert!(cmdline_matches_engine(
@@ -1196,6 +1382,89 @@ mod tests {
         ));
         assert!(!cmdline_matches_engine("llama-server", &EngineType::Vllm));
         assert!(cmdline_matches_engine("vllm", &EngineType::Vllm));
+    }
+
+    /// The key a key-gated Strata front serves with is in the `--config` file
+    /// it was started with, and `/metrics` 401s without it — so this is what
+    /// turns “detected, no metrics” into a working engine.
+    #[test]
+    fn api_key_comes_from_the_launch_flag_or_the_config_it_points_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, body).unwrap();
+            path
+        };
+        let single = write("one.json", r#"{"port": 18500, "api_key": "secret-abc"}"#);
+        let multi = write("multi.json", r#"{"api_key": ["none", "k2"]}"#);
+        let open = write("open.json", r#"{"api_key": "none"}"#);
+        let front = |path: &std::path::Path| {
+            to_args(&[
+                "python3.12",
+                "-m",
+                "serve.server",
+                "--engine",
+                "strata",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "18500",
+                "--config",
+                path.to_str().unwrap(),
+            ])
+        };
+
+        assert_eq!(
+            parse_api_key_from_args(&front(&single), std::process::id()).as_deref(),
+            Some("secret-abc")
+        );
+        // multi-key form: the first entry that is a key, not "none"
+        assert_eq!(
+            parse_api_key_from_args(&front(&multi), std::process::id()).as_deref(),
+            Some("k2")
+        );
+        // an owner who chose to serve without a key stays keyless
+        assert_eq!(
+            parse_api_key_from_args(&front(&open), std::process::id()),
+            None
+        );
+        // --api-key on the command line wins and needs no file read
+        assert_eq!(
+            parse_api_key_from_args(
+                &to_args(&["serve.server", "--engine", "strata", "--api-key", "direct"]),
+                std::process::id()
+            )
+            .as_deref(),
+            Some("direct")
+        );
+        // no config flag, an unreadable config, and a config with no key are
+        // all “nothing discovered”, not an error
+        assert_eq!(
+            parse_api_key_from_args(&to_args(&["serve.server", "--port", "18500"]), 1),
+            None
+        );
+        assert_eq!(
+            parse_api_key_from_args(
+                &to_args(&["serve.server", "--config", "/nonexistent/x.json"]),
+                1
+            ),
+            None
+        );
+        assert_eq!(
+            parse_api_key_from_args(&front(&write("nokey.json", r#"{"port": 18500}"#)), 1),
+            None
+        );
+    }
+
+    /// A discovered token must not be reachable through `{:?}` — the detection
+    /// layer's candidates end up in log lines.
+    #[test]
+    fn detected_engine_debug_redacts_the_api_key() {
+        let mut d = candidate("http://127.0.0.1:18500", DeploymentMode::Native, &[1]);
+        d.api_key = Some("secret-abc".to_string());
+        let rendered = format!("{d:?}");
+        assert!(rendered.contains("<redacted>"), "{rendered}");
+        assert!(!rendered.contains("secret-abc"), "{rendered}");
     }
 
     #[test]

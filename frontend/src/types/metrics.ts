@@ -257,4 +257,15 @@ export interface EngineSnapshot {
    *  the badge only on multi-GPU hosts. The backend always serializes the
    *  field — optional only so snapshots from older backends still parse. */
   gpu_indexes?: number[]
+  /** Where the bearer token this engine is polled with came from, or null when
+   *  it is polled unauthenticated. The token itself never crosses the wire —
+   *  this is only the origin, so the Settings dialog can say “read from the
+   *  engine” instead of implying the operator configured a key. Optional so
+   *  snapshots from older backends still parse. */
+  api_key_source?: ApiKeySource | null
 }
+
+/** Origin of the bearer token an engine is polled with: a start-up flag
+ *  (`operator`), a key saved in the Settings dialog (`document`), or one read
+ *  off the engine's own launch (`discovered`). */
+export type ApiKeySource = 'operator' | 'document' | 'discovered'

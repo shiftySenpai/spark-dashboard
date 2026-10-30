@@ -52,13 +52,25 @@ const addPageSource: DashboardMigration = {
 }
 
 /**
+ * v2 → v3: the optional `engines` section arrived, carrying the API keys an
+ * operator stored for engine front ends that need one. Additive — an absent
+ * section means no operator-configured keys, which is what every v2 document
+ * had, the keys being CLI flags instead — so nothing is rewritten; the runner
+ * stamps the version.
+ */
+const addEngineKeys: DashboardMigration = {
+  from: 2,
+  migrate: (document) => ({ ...document }),
+}
+
+/**
  * The real path, targeting the current version.
  *
  * Adding a migration means appending it here, bumping
  * `DASHBOARD_SCHEMA_VERSION`, and adding a fixture to `migrations.test.ts`.
  */
 export const DASHBOARD_MIGRATION_PATH: MigrationPath = {
-  migrations: [addPageSource],
+  migrations: [addPageSource, addEngineKeys],
   target: DASHBOARD_SCHEMA_VERSION,
 }
 

@@ -10,6 +10,7 @@ use tokio::sync::broadcast;
 use tower_http::cors::CorsLayer;
 
 use crate::config_store::{ConfigStore, MAX_DOCUMENT_BYTES};
+use crate::engines::keys::{self, SharedEngineKeys};
 use crate::hec::{self, SharedExportStatus, SharedHecConfig};
 
 #[derive(Embed)]
@@ -33,6 +34,13 @@ pub struct AppState {
     /// exporter and the status endpoint do not re-read the file per tick.
     /// Updated by the dashboard write paths, which are the only writers.
     pub hec_config: SharedHecConfig,
+    /// Live engine API keys (`endpoint` → token), kept warm so the collector and
+    /// the read path do not re-read the file per tick. Updated by the dashboard
+    /// write paths, which are the only writers.
+    pub engine_keys: SharedEngineKeys,
+    /// Path to the host-wide engine key file — the sibling of `hec_path`, and
+    /// the only place those tokens are stored.
+    pub engine_keys_path: PathBuf,
     /// Path to the shared HEC configuration file. Every instance on the host
     /// reads and writes this same file, so the HEC target is configured once,
     /// independent of each instance's per-instance dashboard document.
@@ -67,6 +75,8 @@ pub fn create_router(state: AppState) -> Router {
         // with control-plane messages (ADR 0001).
         .route("/export-status", get(get_export_status))
         .route("/export/test", post(test_export))
+        // Engine key verification: one probe per click, never on a timer.
+        .route("/engine-key/test", post(test_engine_key))
         // Read once by the header badge. Plain text, like `/healthz` —
         // the version is the whole response.
         .route("/version", get(get_version))
@@ -139,6 +149,10 @@ async fn get_dashboard(State(state): State<AppState>) -> impl IntoResponse {
                 }
                 None => hec::strip_hec_from_document(&document).unwrap_or(document),
             };
+            // Same treatment for the engine API keys: the settings dialog sees
+            // which endpoints hold a key, masked, and can never read one back.
+            let engine_keys = state.engine_keys.read().await.clone();
+            let body = keys::project_keys_into_document(&body, &engine_keys).unwrap_or(body);
             (
                 axum::http::StatusCode::OK,
                 [
@@ -223,7 +237,35 @@ async fn put_dashboard(State(state): State<AppState>, body: Bytes) -> impl IntoR
         }
     }
 
-    let bytes = hec::strip_hec_from_document(&filled).unwrap_or_else(|| filled.to_vec());
+    // Engine API keys follow the same rule as the HEC token: the credential
+    // lives in its own host-wide file and the document only carries it, so what
+    // gets stored is layout. An entry whose key is empty or still masked means
+    // "keep the stored one" (the client cannot re-send what it cannot see), and
+    // an entry that disappears — like a document with no `engines` section at
+    // all — revokes it.
+    let stored_keys = state.engine_keys.read().await.clone();
+    let with_keys =
+        keys::retain_keys_in_document(&filled, &stored_keys).unwrap_or_else(|| filled.clone());
+    let new_keys = keys::keys_from_document(&with_keys).unwrap_or_default();
+    if new_keys != stored_keys {
+        let written = if new_keys.is_empty() {
+            keys::clear_shared_keys(&state.engine_keys_path).await
+        } else {
+            keys::save_shared_keys(&state.engine_keys_path, &new_keys).await
+        };
+        if let Err(err) = written {
+            tracing::warn!(
+                "writing the engine key file {} failed: {err}",
+                state.engine_keys_path.display()
+            );
+        }
+        // The collector resolves keys from this view every detection tick, so
+        // a save takes effect within seconds without a restart.
+        *state.engine_keys.write().await = new_keys;
+    }
+
+    let without_hec = hec::strip_hec_from_document(&with_keys).unwrap_or_else(|| with_keys.clone());
+    let bytes = keys::strip_keys_from_document(&without_hec).unwrap_or(without_hec);
 
     match state.config.store(&bytes).await {
         Ok(()) => no_content(&state),
@@ -247,6 +289,12 @@ async fn delete_dashboard(State(state): State<AppState>) -> impl IntoResponse {
             // a host-wide setting, not part of this instance's document. Re-read
             // the shared file so the warm view stays accurate.
             *state.hec_config.write().await = hec::load_shared_hec(&state.hec_path).await;
+            // Engine keys are host-wide for the same reason, so a reset of this
+            // instance's layout keeps them; re-read the file either way to keep
+            // the warm view honest.
+            if let Some(loaded) = keys::load_shared_keys(&state.engine_keys_path).await {
+                *state.engine_keys.write().await = loaded;
+            }
             no_content(&state)
         }
         Err(err) => {
@@ -296,6 +344,54 @@ async fn test_export(State(state): State<AppState>, body: Bytes) -> impl IntoRes
 
 async fn api_not_found() -> impl IntoResponse {
     not_found()
+}
+
+/// Asks an engine whether `api_key` is its bearer token, and whether the same
+/// key reaches `/metrics` — the two facts the settings dialog reports.
+///
+/// The browser cannot ask an engine directly: every one of them answers on its
+/// own origin and sends no CORS headers, so a cross-origin probe fails
+/// identically for a working key and a wrong one. An empty or still-masked field
+/// means "test what is stored", the same rule a save follows, and the stored
+/// token goes only to the endpoint it is stored for.
+async fn test_engine_key(State(state): State<AppState>, body: Bytes) -> impl IntoResponse {
+    #[derive(serde::Deserialize)]
+    struct Request {
+        endpoint: String,
+        #[serde(default)]
+        api_key: String,
+    }
+
+    let Ok(request) = serde_json::from_slice::<Request>(&body) else {
+        // Not a verdict about any key — the request itself was unusable.
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            "expected {endpoint, api_key}",
+        )
+            .into_response();
+    };
+    let endpoint = request.endpoint.trim();
+    let typed = request.api_key.trim();
+    if endpoint.is_empty() {
+        return (axum::http::StatusCode::BAD_REQUEST, "no endpoint to test").into_response();
+    }
+
+    // Owned, and the read guard goes back with the statement that takes it: a
+    // probe that waits three seconds must not hold the key map against a save.
+    let key = if keys::is_placeholder(typed) {
+        state.engine_keys.read().await.get(endpoint).cloned()
+    } else {
+        Some(typed.to_string())
+    };
+
+    // A touch longer than the poller's 2 s: an operator clicked this and is
+    // watching, and a slow-to-answer engine is worth waiting a second for.
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .unwrap_or_default();
+
+    axum::Json(keys::run_test(&client, endpoint, key.as_deref()).await).into_response()
 }
 
 fn not_found() -> axum::response::Response {
@@ -377,6 +473,7 @@ async fn static_handler(uri: axum::http::Uri) -> impl IntoResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engines::keys::EngineKeys;
     use crate::hec::ExportStatus;
     use tokio::sync::{Mutex, RwLock};
 
@@ -388,6 +485,8 @@ mod tests {
             metrics_tx: tx,
             config: Arc::new(ConfigStore::new(state_dir).await),
             hec_config: Arc::new(RwLock::new(None)),
+            engine_keys: Arc::new(RwLock::new(EngineKeys::new())),
+            engine_keys_path: state_dir.join("engine-keys.json"),
             hec_path: state_dir.join("hec.json"),
             hec_insecure: false,
             export_status: Arc::new(Mutex::new(ExportStatus::disabled())),
@@ -731,6 +830,153 @@ mod tests {
         );
     }
 
+    /// The same secret contract for an engine API key: masked on read, kept on
+    /// an empty save, revoked when its entry disappears, and — the bit a unit
+    /// test cannot prove — never written into the stored document, only into
+    /// the key file, while the HEC surgery on the same request still works.
+    #[tokio::test]
+    async fn a_stored_engine_key_is_masked_kept_revoked_and_never_in_the_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = spawn(dir.path()).await;
+        let client = reqwest::Client::new();
+        let key_file = dir.path().join("engine-keys.json");
+
+        let with_key = r#"{"version":3,"pages":[],"engines":{"endpoints":[{"endpoint":"http://127.0.0.1:18500","api_key":"super-secret-key-abc"}]}}"#;
+        let put = client
+            .put(format!("{base}/api/dashboard"))
+            .body(with_key)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put.status(), reqwest::StatusCode::NO_CONTENT);
+
+        // Read back masked; the real key is in the key file and nowhere else.
+        let value: serde_json::Value = reqwest::get(format!("{base}/api/dashboard"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(value["engines"]["endpoints"][0]["api_key"], "…-abc");
+        assert_eq!(
+            value["engines"]["endpoints"][0]["endpoint"],
+            "http://127.0.0.1:18500"
+        );
+        let stored_on_disk = std::fs::read_to_string(dir.path().join("dashboards.json")).unwrap();
+        assert!(
+            !stored_on_disk.contains("super-secret-key-abc"),
+            "{stored_on_disk}"
+        );
+        assert!(!stored_on_disk.contains("engines"), "{stored_on_disk}");
+        let key_file_body = std::fs::read_to_string(&key_file).unwrap();
+        assert!(
+            key_file_body.contains("super-secret-key-abc"),
+            "{key_file_body}"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&key_file).unwrap().permissions().mode();
+            assert_eq!(
+                mode & 0o777,
+                0o600,
+                "a token file must not be world-readable"
+            );
+        }
+
+        // Re-sending what the UI was served (the mask) keeps the stored key —
+        // and the mask must never become the credential the engine is polled
+        // with.
+        let masked_save = r#"{"version":3,"pages":[],"engines":{"endpoints":[{"endpoint":"http://127.0.0.1:18500","api_key":"…-abc"}]}}"#;
+        client
+            .put(format!("{base}/api/dashboard"))
+            .body(masked_save)
+            .send()
+            .await
+            .unwrap();
+        let body = std::fs::read_to_string(&key_file).unwrap();
+        assert!(body.contains("super-secret-key-abc"), "{body}");
+        assert!(
+            !body.contains("…-abc"),
+            "the mask was stored as a key: {body}"
+        );
+
+        // A typed key replaces it, and a key for a second endpoint accumulates
+        // rather than replacing the whole set.
+        let second = r#"{"version":3,"pages":[],"engines":{"endpoints":[{"endpoint":"http://127.0.0.1:18500","api_key":"rotated-key-999"},{"endpoint":"http://127.0.0.1:8000","api_key":"vllm-key-777"}]}}"#;
+        client
+            .put(format!("{base}/api/dashboard"))
+            .body(second)
+            .send()
+            .await
+            .unwrap();
+        let value: serde_json::Value = reqwest::get(format!("{base}/api/dashboard"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let keys = value["engines"]["endpoints"].as_array().unwrap();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0]["api_key"], "…-999");
+        assert_eq!(keys[1]["api_key"], "…-777");
+
+        // Both secret sections survive the same request.
+        let both = r#"{"version":3,"pages":[],"export":{"hec":{"url":"https://splunk.example:8088/services/collector","token":"hec-token-555","index":"metrics","events_index":"main"}},"engines":{"endpoints":[{"endpoint":"http://127.0.0.1:18500","api_key":"engine-key-111"}]}}"#;
+        client
+            .put(format!("{base}/api/dashboard"))
+            .body(both)
+            .send()
+            .await
+            .unwrap();
+        let value: serde_json::Value = reqwest::get(format!("{base}/api/dashboard"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(value["export"]["hec"]["token"], "…-555");
+        assert_eq!(value["engines"]["endpoints"][0]["api_key"], "…-111");
+        let stored_on_disk = std::fs::read_to_string(dir.path().join("dashboards.json")).unwrap();
+        assert!(
+            !stored_on_disk.contains("engine-key-111"),
+            "{stored_on_disk}"
+        );
+        assert!(
+            !stored_on_disk.contains("hec-token-555"),
+            "{stored_on_disk}"
+        );
+
+        // Dropping the entry revokes it: the file goes, and a later masked
+        // save cannot resurrect it.
+        client
+            .put(format!("{base}/api/dashboard"))
+            .body(r#"{"version":3,"pages":[]}"#)
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            !key_file.exists(),
+            "the key file outlived the section that owns it"
+        );
+        client
+            .put(format!("{base}/api/dashboard"))
+            .body(masked_save)
+            .send()
+            .await
+            .unwrap();
+        let value: serde_json::Value = reqwest::get(format!("{base}/api/dashboard"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            value["engines"].is_null(),
+            "a masked re-save after a revoke must not invent a key: {value}"
+        );
+    }
+
     #[tokio::test]
     async fn the_stored_hec_token_is_masked_on_read_and_kept_on_empty_save() {
         let dir = tempfile::tempdir().unwrap();
@@ -859,6 +1105,66 @@ mod tests {
             .unwrap();
         assert_eq!(body["outcome"], "unreachable");
         assert_eq!(body["index"], "metrics");
+    }
+
+    #[tokio::test]
+    async fn the_key_test_reports_nothing_to_test_when_no_credential_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = spawn(dir.path()).await;
+
+        let body: serde_json::Value = reqwest::Client::new()
+            .post(format!("{base}/api/engine-key/test"))
+            .json(&serde_json::json!({"endpoint": "http://127.0.0.1:1", "api_key": ""}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["auth"], "no-key");
+        assert_eq!(body["metrics"], "skipped");
+    }
+
+    #[tokio::test]
+    async fn a_masked_field_tests_the_stored_key_rather_than_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = spawn(dir.path()).await;
+        let client = reqwest::Client::new();
+        client
+            .put(format!("{base}/api/dashboard"))
+            .body(r#"{"version":3,"pages":[],"engines":{"endpoints":[{"endpoint":"http://127.0.0.1:1","api_key":"stored-key"}]}}"#)
+            .send()
+            .await
+            .unwrap();
+
+        // The dialog cannot see what it saved, so it sends the mask back.
+        // `unreachable` rather than `no-key` is the proof: the closed port was
+        // asked with the stored credential.
+        let body: serde_json::Value = client
+            .post(format!("{base}/api/engine-key/test"))
+            .json(&serde_json::json!({"endpoint": "http://127.0.0.1:1", "api_key": "…-key"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["auth"], "unreachable");
+        assert_eq!(body["metrics"], "skipped");
+    }
+
+    #[tokio::test]
+    async fn the_key_test_refuses_to_probe_without_an_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = spawn(dir.path()).await;
+
+        let resp = reqwest::Client::new()
+            .post(format!("{base}/api/engine-key/test"))
+            .json(&serde_json::json!({"api_key": "x"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

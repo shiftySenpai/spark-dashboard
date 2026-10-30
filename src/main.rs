@@ -248,6 +248,25 @@ async fn run_server_inner(args: RunArgs) -> Result<(), Box<dyn std::error::Error
         args.provider_api_key.clone(),
     );
 
+    // Keys saved from the Settings dialog. Host-wide like the HEC target, and
+    // shared with the HTTP server so a save reaches the collector on its next
+    // detection tick instead of needing a restart.
+    let engine_keys_path = std::path::PathBuf::from(&args.state_dir).join("engine-keys.json");
+    let engine_keys: engines::SharedEngineKeys = Arc::new(RwLock::new(
+        engines::keys::load_shared_keys(&engine_keys_path)
+            .await
+            .unwrap_or_default(),
+    ));
+    {
+        let count = engine_keys.read().await.len();
+        if count > 0 {
+            tracing::info!(
+                "Loaded {count} saved engine API key(s) from {}",
+                engine_keys_path.display()
+            );
+        }
+    }
+
     let overrides: Vec<EngineOverride> = args
         .engine
         .iter()
@@ -283,6 +302,7 @@ async fn run_server_inner(args: RunArgs) -> Result<(), Box<dyn std::error::Error
         engine_state.clone(),
         overrides,
         api_keys,
+        engine_keys.clone(),
     ));
 
     // Pass engine_state to metrics collector so it includes engines in snapshots
@@ -378,6 +398,8 @@ async fn run_server_inner(args: RunArgs) -> Result<(), Box<dyn std::error::Error
         metrics_tx: tx,
         config,
         hec_config,
+        engine_keys,
+        engine_keys_path,
         hec_path,
         hec_insecure: args.hec_insecure,
         export_status,

@@ -31,6 +31,16 @@ function rawDocument(overrides: Record<string, unknown> = {}) {
   }
 }
 
+describe('DASHBOARD_SCHEMA_VERSION', () => {
+  it('is the version this build reads and writes', () => {
+    // The number is the whole contract between builds: an older one refuses the
+    // document rather than saving a lossy copy of it. Pinned as a literal so a
+    // bump is a deliberate edit — `migrations.test.ts` fails if no step reaches
+    // it, and this fails if it moves without anyone deciding to.
+    expect(DASHBOARD_SCHEMA_VERSION).toBe(3)
+  })
+})
+
 describe('parseDashboardDocument', () => {
   it('yields typed pages and panels', () => {
     const document = parseDashboardDocument(rawDocument())
@@ -448,5 +458,122 @@ describe('the export.hec section', () => {
     expect(first).not.toBeNull()
     const second = parseDashboardDocument(JSON.parse(serializeDashboardDocument(first!)))
     expect(second).toEqual(first)
+  })
+})
+
+describe('the engines section', () => {
+  it('parses stored endpoints and keeps a masked key as received', () => {
+    // The mask is the server's display copy. Kept verbatim, the dialog can show
+    // which endpoints already hold a key; rewritten here it would be sent to
+    // the engine as a credential.
+    const document = parseDashboardDocument({
+      ...rawDocument(),
+      engines: {
+        endpoints: [
+          { endpoint: 'http://127.0.0.1:18500', api_key: '…f3a9' },
+          { endpoint: 'http://127.0.0.1:18501', api_key: '' },
+        ],
+      },
+    })
+
+    expect(document?.engines).toEqual({
+      endpoints: [
+        { endpoint: 'http://127.0.0.1:18500', api_key: '…f3a9' },
+        { endpoint: 'http://127.0.0.1:18501', api_key: '' },
+      ],
+    })
+  })
+
+  it('leaves the section absent on documents with no stored keys, which is the CLI-only state', () => {
+    expect(parseDashboardDocument(rawDocument())?.engines).toBeUndefined()
+  })
+
+  it('skips entries that are not endpoint/key pairs', () => {
+    const document = parseDashboardDocument({
+      ...rawDocument(),
+      engines: {
+        endpoints: [
+          'http://127.0.0.1:18500',
+          null,
+          { endpoint: 18500, api_key: 'x' },
+          { endpoint: 'http://127.0.0.1:18501' },
+          { endpoint: 'http://127.0.0.1:18502', api_key: 7 },
+          { endpoint: 'http://127.0.0.1:18503', api_key: '…9' },
+        ],
+      },
+    })
+
+    // One unreadable entry is not a reason to lose the keys next to it.
+    expect(document?.engines).toEqual({
+      endpoints: [{ endpoint: 'http://127.0.0.1:18503', api_key: '…9' }],
+    })
+  })
+
+  it('drops the section when nothing valid survives or it is not shaped like one', () => {
+    // An empty list is dropped rather than carried, because absence already
+    // means "no operator-configured keys" and two spellings of that state
+    // would disagree on the next save.
+    expect(parseDashboardDocument({ ...rawDocument(), engines: { endpoints: [] } })?.engines).toBeUndefined()
+    expect(parseDashboardDocument({ ...rawDocument(), engines: { endpoints: [{ api_key: 'x' }] } })?.engines).toBeUndefined()
+    expect(parseDashboardDocument({ ...rawDocument(), engines: { endpoints: ['nope'] } })?.engines).toBeUndefined()
+    expect(parseDashboardDocument({ ...rawDocument(), engines: 'nope' })?.engines).toBeUndefined()
+    expect(parseDashboardDocument({ ...rawDocument(), engines: {} })?.engines).toBeUndefined()
+  })
+
+  it('writes the section back when present and omits it when absent or empty', () => {
+    const withKeys = parseDashboardDocument({
+      ...rawDocument(),
+      engines: { endpoints: [{ endpoint: 'http://127.0.0.1:18500', api_key: 'typed-key' }] },
+    })
+    expect(withKeys).not.toBeNull()
+    expect(JSON.parse(serializeDashboardDocument(withKeys!)).engines).toEqual({
+      endpoints: [{ endpoint: 'http://127.0.0.1:18500', api_key: 'typed-key' }],
+    })
+
+    const without = parseDashboardDocument(rawDocument())
+    expect(without).not.toBeNull()
+    expect(JSON.parse(serializeDashboardDocument(without!)).engines).toBeUndefined()
+
+    // An operator who deleted every key gets no `"engines": {}` noise on disk,
+    // so "never configured" and "cleared" stay one state.
+    const cleared = { ...without!, engines: { endpoints: [] } }
+    expect(JSON.parse(serializeDashboardDocument(cleared)).engines).toBeUndefined()
+  })
+
+  it('reverts a masked key to the empty keep-the-stored-key encoding on save', () => {
+    const document = parseDashboardDocument({
+      ...rawDocument(),
+      engines: {
+        endpoints: [
+          { endpoint: 'http://127.0.0.1:18500', api_key: '…f3a9' },
+          { endpoint: 'http://127.0.0.1:18501', api_key: 'typed-key' },
+        ],
+      },
+    })
+    expect(document).not.toBeNull()
+
+    const written = JSON.parse(serializeDashboardDocument(document!))
+    expect(written.engines.endpoints[0].api_key).toBe('')
+    expect(written.engines.endpoints[1].api_key).toBe('typed-key')
+  })
+
+  it('round-trips the section and keeps the order the operator listed', () => {
+    const first = parseDashboardDocument({
+      ...rawDocument(),
+      engines: {
+        endpoints: [
+          { endpoint: 'http://127.0.0.1:18500', api_key: 'one' },
+          { endpoint: 'http://127.0.0.1:18501', api_key: 'two' },
+        ],
+      },
+    })
+    expect(first).not.toBeNull()
+
+    const written = JSON.parse(serializeDashboardDocument(first!))
+    expect(written.engines.endpoints.map((entry: { endpoint: string }) => entry.endpoint)).toEqual([
+      'http://127.0.0.1:18500',
+      'http://127.0.0.1:18501',
+    ])
+    expect(parseDashboardDocument(written)).toEqual(first)
   })
 })

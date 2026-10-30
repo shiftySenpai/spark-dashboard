@@ -1,6 +1,21 @@
 import { describe, it, expect } from 'vitest'
-import { aggregateEngineMetrics, aggregateEngines, groupRunningByProvider } from './engineAggregate'
-import type { EngineMetrics, EngineSnapshot, EngineStatus } from '@/types/metrics'
+import {
+  aggregateCoverage,
+  aggregateEngineMetrics,
+  aggregateEngines,
+  groupRunningByProvider,
+  includedIn,
+  panelCoverage,
+} from './engineAggregate'
+import { SGLANG_GROUPS } from '@/test/engineGroups'
+import { HF_QWEN, TINYLLAMA, ollamaEngine } from '@/test/ollama'
+import {
+  METRIC_GROUPS,
+  type EngineMetrics,
+  type EngineSnapshot,
+  type EngineStatus,
+  type MetricGroup,
+} from '@/types/metrics'
 
 function fullMetrics(overrides: Partial<EngineMetrics> = {}): EngineMetrics {
   return {
@@ -53,6 +68,7 @@ function engine(
   status: EngineStatus['type'],
   metrics: EngineMetrics | null = fullMetrics(),
   endpoint = 'http://localhost:8000',
+  reporting: Pick<EngineSnapshot, 'metric_groups' | 'metrics_off' | 'metrics_error'> = {},
 ): EngineSnapshot {
   return {
     engine_type: 'Vllm',
@@ -62,7 +78,18 @@ function engine(
     metrics,
     recent_requests: [],
     deployment_mode: 'Docker',
+    ...reporting,
   }
+}
+
+/** A running engine that declares only `groups` — a non-vLLM engine. */
+function reporting(metrics: EngineMetrics | null, groups: MetricGroup[]): EngineSnapshot {
+  return engine('Running', metrics, 'http://localhost:8001', { metric_groups: groups })
+}
+
+/** Every group at `count` — the coverage of a host whose engines all report everything. */
+function everyGroup(count: number): Record<MetricGroup, number> {
+  return Object.fromEntries(METRIC_GROUPS.map((g) => [g, count])) as Record<MetricGroup, number>
 }
 
 describe('aggregateEngines', () => {
@@ -162,6 +189,62 @@ describe('aggregateEngines', () => {
     // 74, NOT the naive average of 90 and 10 (= 50).
     expect(snap.spec_decode_acceptance_rate).toBeCloseTo(74, 5)
     expect(snap.spec_decode_mean_acceptance_length).toBeCloseTo(740 / 300, 5)
+  })
+
+  // SGLang reports its acceptance figures as gauges and keeps no token
+  // counters, so it cannot enter the pooled sums; it enters with its own
+  // figures, weighted by its draft rounds — counted in the coverage, and in
+  // the figure too.
+  it('weights in an engine that reports only acceptance figures by its draft rounds', () => {
+    const vllm = engine(
+      'Running',
+      fullMetrics({
+        spec_decode_accepted_tokens_total: 720,
+        spec_decode_draft_tokens_total: 800,
+        spec_decode_drafts_total: 300,
+        spec_decode_acceptance_rate: 90,
+        spec_decode_mean_acceptance_length: 2.4,
+      }),
+      'http://localhost:8000',
+    )
+    const sglang = {
+      ...engine(
+        'Running',
+        fullMetrics({
+          spec_decode_drafts_total: 100,
+          spec_decode_acceptance_rate: 50,
+          spec_decode_mean_acceptance_length: 1.2,
+        }),
+        'http://localhost:30000',
+      ),
+      engine_type: 'Sglang' as const,
+    }
+
+    const snap = aggregateEngines([vllm, sglang])
+    // The pool (vLLM): TAR 720/800 = 90%, length 720/300 = 2.4, over 300
+    // rounds; SGLang: 50% and 1.2 over 100 rounds.
+    expect(snap.spec_decode_acceptance_rate).toBeCloseTo((90 * 300 + 50 * 100) / 400, 5)
+    expect(snap.spec_decode_mean_acceptance_length).toBeCloseTo((2.4 * 300 + 1.2 * 100) / 400, 5)
+    // The token counters are vLLM's alone; the draft rounds are everyone's.
+    expect(snap.spec_decode_accepted_tokens_total).toBe(720)
+    expect(snap.spec_decode_drafts_total).toBe(400)
+    expect(snap.coverage.included.SpeculativeDecoding).toBe(2)
+
+    // Alone, SGLang engines combine by their rounds too.
+    const alone = aggregateEngines([
+      sglang,
+      {
+        ...sglang,
+        endpoint: 'http://localhost:30001',
+        metrics: fullMetrics({
+          spec_decode_drafts_total: 300,
+          spec_decode_acceptance_rate: 70,
+          spec_decode_mean_acceptance_length: 2,
+        }),
+      },
+    ])
+    expect(alone.spec_decode_acceptance_rate).toBeCloseTo((50 * 100 + 70 * 300) / 400, 5)
+    expect(alone.spec_decode_mean_acceptance_length).toBeCloseTo((1.2 * 100 + 2 * 300) / 400, 5)
   })
 
   it('blends live TAR weighted by each engine draft-token volume', () => {
@@ -283,6 +366,266 @@ describe('aggregateEngines', () => {
     expect(snap.running_count).toBe(0)
     expect(snap.total_count).toBe(2)
     expect(snap.tokens_per_sec).toBeNull()
+  })
+})
+
+describe('aggregateEngines over engines that report different metric groups', () => {
+  const percentiles = (p50: number) => ({ p50_ms: p50, p95_ms: p50 * 2, p99_ms: p50 * 3 })
+
+  it('combines a host of engines that report every group exactly as before', () => {
+    // vLLM declares every group; a backend older than the declaration sends
+    // none. Both must aggregate to the same figures as each other.
+    const a = fullMetrics({ tokens_per_sec: 100, ttft_ms: 100, total_requests: 10, ttft_percentiles: percentiles(80), ttft_goodput_pct: 90 })
+    const b = fullMetrics({ tokens_per_sec: 150, ttft_ms: 500, total_requests: 30, ttft_percentiles: percentiles(200), ttft_goodput_pct: 70, kv_cache_is_estimated: true })
+    const undeclared = aggregateEngines([engine('Running', a), engine('Running', b, 'b')])
+    const declared = aggregateEngines([
+      engine('Running', a, 'a', { metric_groups: [...METRIC_GROUPS] }),
+      engine('Running', b, 'b', { metric_groups: [...METRIC_GROUPS] }),
+    ])
+
+    expect(declared).toEqual(undeclared)
+    expect(undeclared.tokens_per_sec).toBe(250)
+    expect(undeclared.ttft_ms).toBeCloseTo(400, 5)
+    expect(undeclared.kv_cache_is_estimated).toBe(true)
+    expect(undeclared.coverage).toEqual({ running: 2, included: everyGroup(2) })
+  })
+
+  it('sums only the engines that report the group', () => {
+    const snap = aggregateEngines([
+      engine('Running', fullMetrics({ tokens_per_sec: 100 })),
+      reporting(fullMetrics({ tokens_per_sec: 50 }), ['ActiveRequests']),
+    ])
+
+    expect(snap.tokens_per_sec).toBe(100)
+    expect(snap.coverage.running).toBe(2)
+    expect(snap.coverage.included.Throughput).toBe(1)
+    expect(snap.coverage.included.ActiveRequests).toBe(2)
+  })
+
+  it('does not count a zero from an engine that reports nothing', () => {
+    // An engine that reports no throughput is not an engine at 0 tok/s — a
+    // mean over it would halve, and a sum would read as idle capacity.
+    const snap = aggregateEngines([
+      engine('Running', fullMetrics({ tokens_per_sec: 100, kv_cache_percent: 40 })),
+      reporting(fullMetrics({ tokens_per_sec: 0, kv_cache_percent: 0 }), []),
+    ])
+
+    expect(snap.tokens_per_sec).toBe(100)
+    expect(snap.kv_cache_percent).toBe(40)
+    expect(snap.coverage.included).toEqual(everyGroup(1))
+  })
+
+  it('leaves out an engine whose metrics are off', () => {
+    const snap = aggregateEngines([
+      engine('Running', fullMetrics({ tokens_per_sec: 100 })),
+      engine('Running', null, 'b', { metric_groups: [...METRIC_GROUPS], metrics_off: '--enable-metrics' }),
+    ])
+
+    expect(snap.tokens_per_sec).toBe(100)
+    // Still running — it serves; it is only its metrics that are off.
+    expect(snap.running_count).toBe(2)
+    expect(snap.coverage).toEqual({ running: 2, included: everyGroup(1) })
+  })
+
+  it('leaves out an engine whose metrics are off even when it still carries stale figures', () => {
+    const stale = fullMetrics({ tokens_per_sec: 50, active_requests: 3, ttft_ms: 500 })
+    const snap = aggregateEngines([
+      engine('Running', fullMetrics({ tokens_per_sec: 100, active_requests: 2, ttft_ms: 100 })),
+      engine('Running', stale, 'b', { metric_groups: [...METRIC_GROUPS], metrics_off: '--enable-metrics' }),
+    ])
+
+    expect(snap.tokens_per_sec).toBe(100)
+    expect(snap.active_requests).toBe(2)
+    expect(snap.ttft_ms).toBe(100)
+    expect(snap.coverage).toEqual({ running: 2, included: everyGroup(1) })
+  })
+
+  it('leaves out an engine whose metrics endpoint refused the key', () => {
+    const stale = fullMetrics({ tokens_per_sec: 50 })
+    const snap = aggregateEngines([
+      engine('Running', fullMetrics({ tokens_per_sec: 100 })),
+      engine('Running', stale, 'b', { metric_groups: [...METRIC_GROUPS], metrics_error: 'AuthRequired' }),
+    ])
+
+    expect(snap.tokens_per_sec).toBe(100)
+    // Still running — it serves; it is only its metrics the dashboard may not read.
+    expect(snap.running_count).toBe(2)
+    expect(snap.coverage).toEqual({ running: 2, included: everyGroup(1) })
+  })
+
+  it('reads a figure no running engine reports as null, not zero', () => {
+    const snap = aggregateEngines([
+      reporting(fullMetrics({ tokens_per_sec: 100 }), ['ActiveRequests']),
+      reporting(fullMetrics({ tokens_per_sec: 50 }), ['KvCache']),
+    ])
+
+    expect(snap.tokens_per_sec).toBeNull()
+    expect(snap.avg_batch_size).toBeNull()
+    expect(snap.coverage.included.Throughput).toBe(0)
+    expect(snap.coverage.running).toBe(2)
+  })
+
+  it('weights latencies by requests only over engines that report requests', () => {
+    // B reports latencies but no request counts, so it has no weight to enter a
+    // request-weighted mean with — and is not counted as included in it.
+    const a = engine('Running', fullMetrics({
+      ttft_ms: 100,
+      queue_time_ms: 20,
+      ttft_percentiles: percentiles(100),
+      ttft_goodput_pct: 90,
+      total_requests: 10,
+    }))
+    const b = (groups: MetricGroup[]) => reporting(fullMetrics({
+      ttft_ms: 500,
+      queue_time_ms: 80,
+      ttft_percentiles: percentiles(500),
+      ttft_goodput_pct: 10,
+      total_requests: 90,
+    }), groups)
+
+    const means = aggregateEngines([a, b(['TtftMean'])])
+    expect(means.ttft_ms).toBe(100)
+    expect(means.coverage.included.TtftMean).toBe(1)
+
+    const queue = aggregateEngines([a, b(['QueueTime'])])
+    expect(queue.queue_time_ms).toBe(20)
+    expect(queue.coverage.included.QueueTime).toBe(1)
+
+    const tails = aggregateEngines([a, b(['TtftPercentiles'])])
+    expect(tails.ttft_percentiles).toEqual(percentiles(100))
+    expect(tails.ttft_goodput_pct).toBe(90)
+    expect(tails.coverage.included.TtftPercentiles).toBe(1)
+
+    // Reporting requests as well, B enters with its weight: (100·10 + 500·90) / 100.
+    const weighted = aggregateEngines([a, b(['TtftMean', 'RequestTotal'])])
+    expect(weighted.ttft_ms).toBeCloseTo(460, 5)
+    expect(weighted.coverage.included.TtftMean).toBe(2)
+  })
+
+  it('masks the latency of an engine outside the group, not only its weight', () => {
+    // A reports every group but no request count, so no engine carries a weight;
+    // B's 500 ms must be absent because B is masked, not for want of a weight.
+    const a = engine('Running', fullMetrics({ ttft_ms: 100, total_requests: null }))
+    const b = reporting(fullMetrics({ ttft_ms: 500 }), ['TtftMean'])
+
+    const snap = aggregateEngines([a, b])
+    expect(snap.ttft_ms).toBe(100)
+    expect(snap.coverage.included.TtftMean).toBe(1)
+  })
+
+  it('combines a figure only over the engines that report its group, and weights the rest by requests', () => {
+    // vLLM-shaped: every group. SGLang-shaped: every group but TPOT, batch size
+    // and preemptions (it exposes none of them).
+    const vllm = engine('Running', fullMetrics({
+      total_requests: 10, ttft_ms: 100, tpot_ms: 20, avg_batch_size: 4, swapped_requests: 3,
+    }))
+    const sglang = reporting(fullMetrics({
+      total_requests: 30, ttft_ms: 500, tpot_ms: 99, avg_batch_size: 9, swapped_requests: 7,
+    }), SGLANG_GROUPS)
+
+    const snap = aggregateEngines([vllm, sglang])
+
+    // TPOT, batch size and swaps: vLLM's alone, not blended with SGLang's 99 / 9 / 7.
+    expect(snap.tpot_ms).toBe(20)
+    expect(snap.avg_batch_size).toBe(4)
+    expect(snap.swapped_requests).toBe(3)
+    expect(snap.coverage.included.TpotMean).toBe(1)
+    expect(snap.coverage.included.BatchSize).toBe(1)
+    expect(snap.coverage.included.Preemptions).toBe(1)
+    // TTFT: request-weighted over both, (100*10 + 500*30) / 40 = 400.
+    expect(snap.ttft_ms).toBeCloseTo(400, 5)
+    expect(snap.coverage.included.TtftMean).toBe(2)
+    expect(snap.total_requests).toBe(40)
+  })
+
+  it('means a percentage over the engines that report it, and its estimate flag with it', () => {
+    const snap = aggregateEngines([
+      engine('Running', fullMetrics({ kv_cache_percent: 30, kv_cache_is_estimated: false })),
+      reporting(fullMetrics({ kv_cache_percent: 60, kv_cache_is_estimated: true }), ['Throughput']),
+    ])
+
+    expect(snap.kv_cache_percent).toBe(30)
+    // The estimated pool is not in the mean, so the mean is not an estimate.
+    expect(snap.kv_cache_is_estimated).toBe(false)
+    expect(aggregateEngineMetrics([
+      engine('Running', fullMetrics({ kv_cache_is_estimated: false })),
+      reporting(fullMetrics({ kv_cache_is_estimated: true }), ['Throughput']),
+    ])!.kv_cache_is_estimated).toBe(false)
+  })
+
+  it('carries zero coverage when no engine is running', () => {
+    expect(aggregateEngines([engine('Stopped')]).coverage).toEqual({
+      running: 0,
+      included: everyGroup(0),
+    })
+  })
+})
+
+describe('includedIn', () => {
+  const requestWeighted: MetricGroup[] = [
+    'TtftMean', 'TtftPercentiles', 'E2eMean', 'E2ePercentiles',
+    'ItlMean', 'ItlPercentiles', 'TpotMean', 'TpotPercentiles', 'QueueTime',
+  ]
+
+  it.each(requestWeighted)('requires %s to come with request counts', (group) => {
+    expect(includedIn(reporting(null, [group]), group)).toBe(false)
+    expect(includedIn(reporting(null, [group, 'RequestTotal']), group)).toBe(true)
+    // Active requests are not request counts.
+    expect(includedIn(reporting(null, [group, 'ActiveRequests']), group)).toBe(false)
+  })
+
+  it.each(['Throughput', 'KvCache', 'BatchSize', 'ActiveRequests'] as MetricGroup[])(
+    'needs no request counts for %s, a sum or a plain mean',
+    (group) => {
+      expect(includedIn(reporting(null, [group]), group)).toBe(true)
+    },
+  )
+
+  it('leaves out an engine that is not running, or whose metrics are off or refused', () => {
+    expect(includedIn(engine('Stopped'), 'Throughput')).toBe(false)
+    expect(includedIn(engine('Running', null, 'a', { metrics_off: '--metrics' }), 'Throughput')).toBe(false)
+    expect(
+      includedIn(engine('Running', null, 'a', { metrics_error: 'AuthRequired' }), 'Throughput'),
+    ).toBe(false)
+  })
+})
+
+describe('aggregateCoverage', () => {
+  it('counts per group the running engines a figure combines, by declaration', () => {
+    const coverage = aggregateCoverage([
+      // Running without a first sample yet — it still reports the groups.
+      engine('Running', null),
+      reporting(fullMetrics(), ['Throughput', 'KvCache']),
+      engine('Stopped'),
+    ])
+
+    expect(coverage.running).toBe(2)
+    expect(coverage.included.Throughput).toBe(2)
+    expect(coverage.included.KvCache).toBe(2)
+    expect(coverage.included.ActiveRequests).toBe(1)
+    expect(coverage.included.PrefixCache).toBe(1)
+  })
+})
+
+describe('panelCoverage', () => {
+  it('keeps the panel’s groups that some engine reports, in the panel’s order', () => {
+    const coverage = aggregateCoverage([
+      engine('Running'),
+      reporting(fullMetrics(), ['PrefixCache']),
+      reporting(fullMetrics(), []),
+    ])
+
+    expect(panelCoverage(coverage, ['PrefixCache', 'SpeculativeDecoding', 'KvCache'])).toEqual({
+      running: 3,
+      groups: [
+        { group: 'PrefixCache', included: 2 },
+        { group: 'SpeculativeDecoding', included: 1 },
+        { group: 'KvCache', included: 1 },
+      ],
+    })
+    expect(
+      panelCoverage(aggregateCoverage([reporting(fullMetrics(), ['Throughput'])]), ['KvCache', 'Throughput']),
+    ).toEqual({ running: 1, groups: [{ group: 'Throughput', included: 1 }] })
   })
 })
 
@@ -411,5 +754,62 @@ describe('groupRunningByProvider', () => {
     expect(groups[0].label).toBe('Unknown')
     expect(groups[0].logo).toBeNull()
     expect(groups[0].count).toBe(2)
+  })
+})
+
+// An Ollama engine has no single model: it is grouped by the models it holds
+// now, on the engine-level logo rule — one chip per engine, never a guess (#132).
+describe('groupRunningByProvider with an Ollama engine', () => {
+  const one = (engine: EngineSnapshot) => {
+    const groups = groupRunningByProvider([engine])
+    expect(groups).toHaveLength(1)
+    return groups[0]
+  }
+
+  it('files an engine holding one model under the provider its name spells out', () => {
+    const group = one(ollamaEngine([HF_QWEN]))
+    expect(group.key).toBe('qwen')
+    expect(group.label).toBe('Qwen')
+    expect(group.logo?.slug).toBe('qwen')
+  })
+
+  it('guesses no provider from a bare name — tinyllama is not Meta’s', () => {
+    const group = one(ollamaEngine([TINYLLAMA]))
+    expect(group.key).toBe('unknown')
+    expect(group.label).toBe('Unknown')
+    expect(group.logo).toBeNull()
+  })
+
+  it('keeps the raw organization a name spells out when no mark is shipped for it', () => {
+    const group = one(ollamaEngine([{ ...HF_QWEN, name: 'hf.co/bartowski/Phi-4-GGUF:Q4_K_M' }]))
+    expect(group.key).toBe('raw:bartowski')
+    expect(group.label).toBe('bartowski')
+    expect(group.logo).toBeNull()
+  })
+
+  it('says an idle engine has no model loaded rather than an unknown provider', () => {
+    const group = one(ollamaEngine([]))
+    expect(group.label).toBe('No model loaded')
+    expect(group.logo).toBeNull()
+    expect(group.count).toBe(1)
+  })
+
+  it('counts an engine holding several models once, under no one provider', () => {
+    const group = one(ollamaEngine([HF_QWEN, TINYLLAMA]))
+    expect(group.label).toBe('Multi-model')
+    expect(group.logo).toBeNull()
+    expect(group.count).toBe(1)
+  })
+
+  it('leaves single-model engines beside it grouped exactly as before', () => {
+    const groups = groupRunningByProvider([
+      engineWithModel('Running', 'Qwen/Qwen2.5-7B', 'a'),
+      ollamaEngine([HF_QWEN]),
+      engineWithModel('Running', 'llama-3.1-8b-instruct', 'b'),
+    ])
+    expect(groups.map((g) => [g.key, g.count])).toEqual([
+      ['qwen', 2],
+      ['meta', 1],
+    ])
   })
 })

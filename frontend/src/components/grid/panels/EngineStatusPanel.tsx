@@ -1,16 +1,21 @@
 import { useState } from 'react'
-import { getProviderLogo } from '@/lib/providerLogo'
+import { engineProviderLogo, getNamespacedProviderLogo } from '@/lib/providerLogo'
 import {
+  NO_MODEL_LOADED,
   engineDisplayName,
-  engineIconSrc,
+  engineIconPath,
+  engineModelLabel,
+  formatContextLength,
   formatEndpoint,
   formatGpuIndexes,
+  formatLoadedModelSize,
+  formatUnloadTime,
   modelMetadataWarning,
   shortModelName,
 } from '@/lib/format'
+import type { EngineSnapshot, LoadedModel } from '@/types/metrics'
 import { useEngineLabel } from '@/lib/engineLabelStore'
 import { engineKey } from '@/lib/identity'
-import type { EngineSnapshot } from '@/types/metrics'
 import { DeploymentChip, EngineChip, ProviderMark } from './engineIdentity'
 import { EnginePanelNotice, PanelNotice } from './PanelNotice'
 import { usePanelDevice } from '../panelDevice'
@@ -55,27 +60,26 @@ export function EngineStatusPanel({ panel }: PanelContentProps) {
 }
 
 function EngineIdentity({ engine }: { engine: EngineSnapshot }) {
-  const { model } = engine
-  const logo = getProviderLogo(model?.name)
-  const warning = modelMetadataWarning(engine.model_metadata_error)
-  // An operator-assigned label (e.g. "conf-qwen") replaces the raw model
-  // filename — a llama.cpp model's name is a long .gguf path, so naming the
-  // engine is what an operator wants to read. Set per-engine, shared across
-  // the page, remembered in localStorage.
+  const { model, loaded_models: loaded } = engine
+  // The fork's local rename, which upstream has nothing equivalent to (no
+  // per-engine label exists anywhere in its tree): an operator's name for an
+  // engine wins over whatever the engine calls its model.
   const { label, setLabel } = useEngineLabel(engineKey(engine))
+  const logo = engineProviderLogo(engine)
+  const warning = modelMetadataWarning(engine.model_metadata_error)
   // The model is the headline; the endpoint is already on the frame's title
   // row, so repeating it here would spend the panel's widest line on it twice.
   // With no model to name, the absence is the headline — it is the thing an
   // operator has to act on, not a footnote under a blank line. When the
   // engine refused to say, the refusal is a better headline than a generic
-  // absence: the model may well be loaded, only its name is unreadable. A
-  // label, when set, outranks all of that — it is what the operator chose.
-  const modelHeadline = model?.name
-    ? shortModelName(model.name)
-    : warning
-      ? 'Model name unavailable'
-      : 'No model loaded'
-  const headline = label ?? modelHeadline
+  // absence: the model may well be loaded, only its name is unreadable. An
+  // engine holding a list of models (Ollama) is headlined by that list.
+  const headline =
+    label ??
+    engineModelLabel(engine) ??
+    (warning ? 'Model name unavailable' : NO_MODEL_LOADED)
+  // The names in full, organization and all, for the headline's tooltip.
+  const fullName = loaded ? loaded.map(({ name }) => name).join(', ') || null : model?.name
 
   return (
     // One wrapping row rather than a column: in a panel as wide as the page
@@ -89,7 +93,7 @@ function EngineIdentity({ engine }: { engine: EngineSnapshot }) {
           <div className="flex min-w-0 items-center gap-1.5">
             <p
               className="text-sm font-semibold text-zinc-100 truncate leading-tight"
-              title={model?.name ?? engine.endpoint}
+              title={fullName ?? engine.endpoint}
             >
               {headline}
             </p>
@@ -128,7 +132,7 @@ function EngineIdentity({ engine }: { engine: EngineSnapshot }) {
       <div className="min-w-0 max-w-full flex items-start gap-1.5 flex-wrap content-start">
         <EngineChip
           label={engineDisplayName(engine.engine_type)}
-          iconSrc={engineIconSrc(engine.engine_type)}
+          iconSrc={engineIconPath(engine.engine_type)}
         />
         <DeploymentChip mode={engine.deployment_mode} />
         {engine.gpu_indexes && engine.gpu_indexes.length > 0 && (
@@ -141,15 +145,80 @@ function EngineIdentity({ engine }: { engine: EngineSnapshot }) {
         {model?.model_type && <EngineChip label={model.model_type} />}
         {model?.pipeline_tag && <EngineChip label={model.pipeline_tag} />}
       </div>
+
+      {/* An engine holding a list of models (Ollama) itemizes it under the
+          chips. With none loaded there is nothing to list: the headline
+          already says so, and the engine above it is still running. */}
+      {loaded && loaded.length > 0 && <LoadedModelList models={loaded} />}
     </div>
   )
 }
 
 /**
+ * The models an engine that loads them on demand holds right now, one row each,
+ * with what the engine says about each: its size in parameters, its
+ * quantization, its context window and the memory it occupies; hovering a row
+ * says when the engine will unload it. Drawn from the snapshot alone, so a
+ * model loaded or unloaded shows on the next tick.
+ *
+ * Each row carries its own provider mark where the model's name spells one out
+ * — the engine as a whole can hold several providers' models, which is why the
+ * headline above wears a mark only for exactly one.
+ */
+function LoadedModelList({ models }: { models: readonly LoadedModel[] }) {
+  return (
+    <ul aria-label="Loaded models" className="basis-full min-w-0 flex flex-col gap-1">
+      {models.map((model) => {
+        const logo = getNamespacedProviderLogo(model.name)
+        const contextLength = formatContextLength(model.context_length)
+        return (
+          <li
+            key={model.name}
+            title={formatUnloadTime(model.expires_at) ?? undefined}
+            className="min-w-0 flex items-center gap-1.5 flex-wrap"
+          >
+            {logo && <ProviderMark logo={logo} />}
+            <span className="min-w-0 truncate text-xs font-medium text-zinc-200" title={model.name}>
+              {shortModelName(model.name)}
+            </span>
+            {model.parameter_size && <EngineChip label={model.parameter_size} />}
+            {model.quantization && <EngineChip label={model.quantization} />}
+            {contextLength && <EngineChip label={contextLength} />}
+            <EngineChip label={formatLoadedModelSize(model)} />
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+/**
+ * What the engine is doing, in the operator's words rather than the wire's.
+ * Deliberately says nothing about the model — that is the headline's job, and
+ * an engine with metrics but no readable model is still serving.
+ */
+function engineStatusLabel(engine: EngineSnapshot): string {
+  switch (engine.status.type) {
+    case 'Error':
+      return engine.status.message
+    case 'Stopped':
+      return 'Stopped'
+    case 'Loading':
+      return 'Loading'
+    case 'Running':
+      return 'Serving'
+  }
+}
+
+/**
  * Rename an engine so its panels say what an operator thinks it is
  * ("conf-qwen") rather than a raw `.gguf` path. Presentational: the label value
- * and its subscription live in the parent, which passes the current label and
- * a commit callback. Enter or blur saves; Escape cancels.
+ * and its subscription live in `EngineIdentity`, which passes the current label
+ * and a commit callback. Enter or blur saves; Escape cancels.
+ *
+ * Fork-only and staying fork-only: upstream has no per-engine label store, so
+ * nothing in its tree would take this over. It survived the sync because
+ * deleting it would have cost a feature with no upstream counterpart.
  */
 function ModelLabelEditor({
   label,
@@ -219,22 +288,4 @@ function ModelLabelEditor({
       )}
     </span>
   )
-}
-
-/**
- * What the engine is doing, in the operator's words rather than the wire's.
- * Deliberately says nothing about the model — that is the headline's job, and
- * an engine with metrics but no readable model is still serving.
- */
-function engineStatusLabel(engine: EngineSnapshot): string {
-  switch (engine.status.type) {
-    case 'Error':
-      return engine.status.message
-    case 'Stopped':
-      return 'Stopped'
-    case 'Loading':
-      return 'Loading'
-    case 'Running':
-      return 'Serving'
-  }
 }

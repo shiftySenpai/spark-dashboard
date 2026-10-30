@@ -32,9 +32,9 @@
 //!   counts draft attempts, so rounds feed `spec_decode_drafts_total` and mean
 //!   acceptance length means "accepted tokens per round".
 
+use super::common::{spec_acceptance_rate, spec_mean_acceptance_length, warmup_skip_from_env};
 use super::histogram::{fraction_le, percentile};
 use super::prometheus::{parse_prometheus_text, ParsedMetrics};
-use super::vllm::{spec_acceptance_rate, spec_mean_acceptance_length, warmup_skip_from_env};
 use super::warmup::WarmupTracker;
 use super::{
     EngineAdapter, EngineMetrics, EngineStatus, EngineType, HistogramBucket, LatencyPercentiles,
@@ -152,7 +152,14 @@ fn model_info(name: String) -> ModelInfo {
 /// populated so the UI still shows live engine state.
 fn map_metrics(parsed: &ParsedMetrics, raw: &ParsedMetrics, blank: bool) -> EngineMetrics {
     let counter = |m: &ParsedMetrics, key: &str| m.counters.get(key).copied();
-    let gauge = |m: &ParsedMetrics, key: &str| m.gauges.get(key).copied();
+    // Upstream's parser keeps one entry per label set, so a gauge is a series
+    // list now. Infernix publishes no labels on any of these, so summing the
+    // series is the identity today and matches how counters are combined.
+    let gauge = |m: &ParsedMetrics, key: &str| {
+        m.gauges
+            .get(key)
+            .map(|series| series.iter().map(|s| s.value).sum::<f64>())
+    };
     // A derived value is either wanted or withheld for warmup; saying it once
     // here keeps the warmup contract out of the assembly below.
     let derived = |v: Option<f64>| if blank { None } else { v };
@@ -344,10 +351,21 @@ impl EngineAdapter for InfernixAdapter {
         EngineType::Infernix
     }
 
-    /// See the note on `LlamaCppAdapter::metric_groups`. Infernix gates nothing
-    /// in the capability table either, so all-on is also what it truly reports.
+    /// Infernix gated nothing in the fork's capability table because the table
+    /// had no group for the one family it truly lacks: it has no inter-token or
+    /// per-output-token histogram, so `ItlPercentiles`, `TpotMean` and
+    /// `TpotPercentiles` stay out. Everything else its scrape fills — a measured
+    /// KV page pair, queue/TTFT/E2E histograms, preemptions, batch size.
     fn metric_groups(&self) -> BTreeSet<MetricGroup> {
-        MetricGroup::all()
+        let mut groups = MetricGroup::all();
+        for group in [
+            MetricGroup::ItlPercentiles,
+            MetricGroup::TpotMean,
+            MetricGroup::TpotPercentiles,
+        ] {
+            groups.remove(&group);
+        }
+        groups
     }
 
     fn endpoint(&self) -> &str {
@@ -886,5 +904,48 @@ mod tests {
             leaked.is_none() || leaked == Some((None, None)),
             "401 body must not yield values: {leaked:?}"
         );
+    }
+
+    /// ADR-0004: the declaration is the adapter's, not a frontend table's. The
+    /// final assert is the tripwire — a new `MetricGroup` variant has to be
+    /// judged for this engine here, not silently claimed by `all()`.
+    #[test]
+    fn declares_the_groups_its_scrape_fills() {
+        let adapter = InfernixAdapter::new(
+            reqwest::Client::new(),
+            "http://127.0.0.1:9".into(),
+            None,
+            None,
+        );
+        let groups = adapter.metric_groups();
+        for absent in [
+            MetricGroup::ItlPercentiles,
+            MetricGroup::TpotMean,
+            MetricGroup::TpotPercentiles,
+        ] {
+            assert!(!groups.contains(&absent), "no field feeds {absent:?}");
+        }
+        for present in [
+            MetricGroup::Throughput,
+            MetricGroup::BatchSize,
+            MetricGroup::ActiveRequests,
+            MetricGroup::RequestTotal,
+            MetricGroup::Preemptions,
+            MetricGroup::QueueTime,
+            MetricGroup::KvCache,
+            MetricGroup::PrefixCache,
+            MetricGroup::SpeculativeDecoding,
+            MetricGroup::TtftMean,
+            MetricGroup::TtftPercentiles,
+            MetricGroup::E2eMean,
+            MetricGroup::E2ePercentiles,
+            MetricGroup::ItlMean,
+        ] {
+            assert!(
+                groups.contains(&present),
+                "metrics are computed for {present:?}"
+            );
+        }
+        assert_eq!(groups.len() + 3, MetricGroup::ALL.len());
     }
 }

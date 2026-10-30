@@ -60,14 +60,17 @@ Two consequences worth internalising:
   deny-by-default with a liveness allowlist (`/health`, `/ping`, `/load`,
   `/version`), which would make `/metrics` gated on vLLM too.
 
-### Not supported: SGLang
+### Every type the build knows
 
-`EngineType` is `Vllm | LlamaCpp | Strata | Infernix | Basalt`
-(`src/engines/mod.rs`), `ENGINE_BINARIES` matches `vllm`, `llama-server`,
-`strata`, `infernix-serve`, `basalt` (`src/engines/detector.rs`), and there is
-no matcher for `sglang`. A SGLang
-server is invisible to the dashboard today, with or without a key. Adding it is
-an enum + matcher + adapter change (upstream PR #141), not a key problem.
+`EngineType` is `Vllm | Sglang | Ollama | LlamaCpp | Strata | Infernix | Basalt`
+(`src/engines/mod.rs`). SGLang and Ollama arrived with the October upstream
+sync, so every engine type the dashboard can draw is also one it can
+authenticate: each adapter takes the same optional bearer token, and
+`/health`-class routes stay open on every one of them. Every adapter now sends
+the same `Authorization: Bearer` through the shared `EngineHttp` helper; the
+fork's one deviation — llama.cpp's `x-api-key` header — went with upstream's
+`llamacpp.rs`. If a llama.cpp build turns out to want only `x-api-key`, that is
+a header change in `common.rs`, not per adapter.
 
 ### Strata desktop: two ports, only one is monitorable
 

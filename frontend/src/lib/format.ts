@@ -1,5 +1,13 @@
+import type { GroupCoverage } from '@/lib/engineAggregate'
 import type { EngineIdentity } from '@/lib/identity'
-import type { ApiKeySource, EngineType, MetricGroup, ModelMetadataError } from '@/types/metrics'
+import type {
+  ApiKeySource,
+  EngineSnapshot,
+  EngineType,
+  LoadedModel,
+  MetricGroup,
+  ModelMetadataError,
+} from '@/types/metrics'
 
 const KIB = 1024
 const MIB = 1024 * 1024
@@ -177,6 +185,8 @@ export function formatGpuIndexes(indexes: number[]): string {
 export function engineDisplayName(engineType: EngineType): string {
   const names: Record<EngineType, string> = {
     Vllm: 'vLLM',
+    Sglang: 'SGLang',
+    Ollama: 'Ollama',
     LlamaCpp: 'llama.cpp',
     Strata: 'Strata',
     Infernix: 'Infernix',
@@ -185,23 +195,29 @@ export function engineDisplayName(engineType: EngineType): string {
   return names[engineType]
 }
 
-/** The icon path for an engine type, shown beside its name chip. */
-export function engineIconSrc(engineType: EngineType): string {
+/** The engine type's icon, beside its name in the status chip. Every engine
+ *  type in the union must have one — the record is exhaustive by typing. */
+export function engineIconPath(engineType: EngineType): string {
   const icons: Record<EngineType, string> = {
     Vllm: '/icons/vllm.svg',
-    LlamaCpp: '/icons/llama-cpp.svg',
-    // Neither Strata nor Infernix ships a logo, so both are designed stand-ins:
-    // stacked strata layers in dashboard green, and a flame in fuchsia. Hue is
-    // the fastest cue at the 12px these chips render at, so the four marks must
-    // not repeat one — swap in an official mark the day either project ships it.
+    Sglang: '/icons/sglang.svg',
+    Ollama: '/icons/ollama.svg',
+    LlamaCpp: '/icons/llamacpp.svg',
+    // None of these three ships a logo, so all three are designed stand-ins:
+    // stacked strata layers in green, a flame in fuchsia, hexagonal basalt
+    // columns in teal. Hue is the fastest cue at the 12px these chips render
+    // at, so no two marks may share one — swap in an official mark the day
+    // either project ships it.
     Strata: '/icons/strata.svg',
     Infernix: '/icons/infernix.svg',
-    // Basalt ships no logo either — hexagonal basalt columns in teal, the one
-    // hue the other four chips do not already own.
     Basalt: '/icons/basalt.svg',
   }
   return icons[engineType]
 }
+
+// shortcut: old name of engineIconPath, kept only for the fork's multi-GPU and
+// multi-engine bodies; rename those call sites and drop this.
+export const engineIconSrc = engineIconPath
 
 /** A GPU's name without the vendor prefix, for compact per-GPU column labels:
  *  "NVIDIA GeForce RTX 3090" → "RTX 3090", "NVIDIA RTX PRO 6000 …" →
@@ -235,24 +251,80 @@ export function engineDescription(engine: EngineIdentity): string {
   return `${engineDisplayName(engine.engine_type)} ${formatEndpoint(engine.endpoint)}`
 }
 
+/** What a tile shows in place of a figure its engine does not report. */
+export const NOT_REPORTED = 'not reported'
+
 /**
  * Each metric group as it reads in a sentence — the glossary's own words, so
  * the placeholder an operator reads and the term the project uses agree.
  */
 const METRIC_GROUP_NAMES: Record<MetricGroup, string> = {
   Throughput: 'throughput',
-  Requests: 'requests',
-  LatencyMeans: 'latency means',
-  LatencyPercentiles: 'latency percentiles',
+  BatchSize: 'batch size',
+  ActiveRequests: 'active requests',
+  RequestTotal: 'request total',
+  Preemptions: 'preemptions',
   QueueTime: 'queue time',
   KvCache: 'KV cache',
   PrefixCache: 'prefix cache',
   SpeculativeDecoding: 'speculative decoding',
+  TtftMean: 'TTFT mean',
+  TtftPercentiles: 'TTFT percentiles',
+  E2eMean: 'E2E mean',
+  E2ePercentiles: 'E2E percentiles',
+  ItlMean: 'ITL mean',
+  ItlPercentiles: 'ITL percentiles',
+  TpotMean: 'TPOT mean',
+  TpotPercentiles: 'TPOT percentiles',
 }
 
 /** A metric group as it reads in running text: "latency percentiles". */
 export function metricGroupName(group: MetricGroup): string {
   return METRIC_GROUP_NAMES[group]
+}
+
+/** The families of groups that read as one in a sentence: the four latency
+ *  means, the four latency percentiles, and the two request groups. */
+type PhraseFamily = 'latency means' | 'latency percentiles' | 'requests'
+
+/** Which family each group belongs to, if any. Exhaustive over `MetricGroup`,
+ *  so a new group fails `tsc` until it is placed. */
+const PHRASE_FAMILY = {
+  Throughput: null,
+  ActiveRequests: 'requests',
+  RequestTotal: 'requests',
+  Preemptions: null,
+  BatchSize: null,
+  QueueTime: null,
+  KvCache: null,
+  PrefixCache: null,
+  SpeculativeDecoding: null,
+  TtftMean: 'latency means',
+  TtftPercentiles: 'latency percentiles',
+  E2eMean: 'latency means',
+  E2ePercentiles: 'latency percentiles',
+  ItlMean: 'latency means',
+  ItlPercentiles: 'latency percentiles',
+  TpotMean: 'latency means',
+  TpotPercentiles: 'latency percentiles',
+} as const satisfies Record<MetricGroup, PhraseFamily | null>
+
+/**
+ * The groups a panel shows, as a placeholder says them: a family collapses —
+ * the means to "latency means", the percentiles to "latency percentiles", the
+ * two request groups to "requests" — only when two or more of its members are
+ * listed. A lone member, and every other group, goes by its own name. Repeats
+ * are dropped, keeping the first appearance, and the phrases are joined as
+ * alternatives ("throughput or TTFT mean").
+ */
+export function metricGroupsPhrase(groups: readonly MetricGroup[]): string {
+  const members = (family: PhraseFamily) =>
+    groups.filter(group => PHRASE_FAMILY[group] === family).length
+  const phrases = groups.map(group => {
+    const family = PHRASE_FAMILY[group]
+    return family !== null && members(family) >= 2 ? family : metricGroupName(group)
+  })
+  return listOfAlternatives([...new Set(phrases)])
 }
 
 /**
@@ -266,7 +338,59 @@ export function notReportedMessage(
   engine: EngineIdentity,
   groups: readonly MetricGroup[],
 ): string {
-  return `${engineDescription(engine)} does not report ${listOfAlternatives(groups.map(metricGroupName))}.`
+  return `${engineDescription(engine)} does not report ${metricGroupsPhrase(groups)}.`
+}
+
+/** What an all-models panel says when no running engine reports any of its groups:
+ *  "No running engine reports KV cache or prefix cache." The all-models
+ *  counterpart of `notReportedMessage` — a property of the host's engines, not
+ *  data that has yet to arrive. */
+export function notReportedByAnyMessage(groups: readonly MetricGroup[]): string {
+  return `No running engine reports ${metricGroupsPhrase(groups)}.`
+}
+
+/** How many engines a panel's combined figures cover, when not all of them:
+ *  null when every group covers every running engine; "2 of 3 engines" when every
+ *  group covers the same subset; otherwise per group —
+ *  "KV cache 2 of 3, prefix cache 1 of 3 engines". The per-group form names
+ *  every group the panel combines, the complete ones too, so no figure's count
+ *  is left to inference. */
+export function coverageNote(coverage: GroupCoverage): string | null {
+  const { running, groups } = coverage
+  if (groups.every(({ included }) => included === running)) return null
+
+  const [first] = groups
+  if (groups.every(({ included }) => included === first.included)) {
+    return `${first.included} of ${running} engines`
+  }
+
+  const perGroup = groups
+    .map(({ group, included }) => `${metricGroupName(group)} ${included} of ${running}`)
+    .join(', ')
+  // A caption stands alone, so it starts as a sentence: "Throughput 3 of 3, …".
+  return `${perGroup.charAt(0).toUpperCase()}${perGroup.slice(1)} engines`
+}
+
+/**
+ * What a panel says when the engine runs with its metrics endpoint switched
+ * off by a launch flag: not "does not report" (the metrics exist — the engine
+ * was just started without the flag that publishes them) and not "not yet"
+ * (no traffic will fix it). Names the flag so the fix is copy-pasteable.
+ */
+export function metricsOffMessage(engine: EngineIdentity, flag: string): string {
+  return `${engineDescription(engine)} is running with metrics off — relaunch it with ${flag}.`
+}
+
+/**
+ * What a panel says when the engine's metrics endpoint refused the dashboard
+ * for want of the engine's API key. The same refusal, and the same remedy, as
+ * `modelMetadataWarning` gives for a refused `/v1/models` — configure the
+ * provider API key — said of the metrics, and naming the engine the way every
+ * other panel notice does. Not `metricsOffMessage`: the engine publishes its
+ * metrics, and relaunching it with a flag would change nothing.
+ */
+export function metricsRefusedMessage(engine: EngineIdentity): string {
+  return `${engineDescription(engine)} requires authentication — configure the provider API key to read its metrics.`
 }
 
 /** "a", "a or b", "a, b or c" — the list a negated verb ranges over. */
@@ -283,6 +407,70 @@ function listOfAlternatives(items: readonly string[]): string {
  */
 export function shortModelName(name: string): string {
   return name.includes('/') ? name.slice(name.lastIndexOf('/') + 1) : name
+}
+
+/** What an engine with no model loaded reads as, where its model would be named. */
+export const NO_MODEL_LOADED = 'No model loaded'
+
+/**
+ * The model an engine is named by, wherever the UI names one by its model: the
+ * page source choices, a panel's identity row, the Engine panel's headline.
+ *
+ * A single-model engine type (`loaded_models` absent or null) is named by its
+ * `model`, without the organization prefix — and is null without one, because
+ * each caller words that absence its own way. An engine that loads models on
+ * demand (Ollama) is named by the list it holds now, which the backend sorts by
+ * name so the label does not jump between snapshots: nothing loaded is
+ * `No model loaded` — an idle engine, not a missing name — one model is that
+ * model's name, and several are the first and how many more.
+ */
+export function engineModelLabel(
+  engine: Pick<EngineSnapshot, 'model' | 'loaded_models'>,
+): string | null {
+  const loaded = engine.loaded_models
+  if (loaded == null) return engine.model?.name ? shortModelName(engine.model.name) : null
+  if (loaded.length === 0) return NO_MODEL_LOADED
+  const first = shortModelName(loaded[0].name)
+  return loaded.length === 1 ? first : `${first} +${loaded.length - 1} more`
+}
+
+/**
+ * How much memory a loaded model occupies: its size, and — when the engine
+ * offloaded part of it to the CPU — how much of that is in VRAM, since that is
+ * the half that decides how fast it runs. A model wholly in VRAM reads as its
+ * size alone.
+ */
+export function formatLoadedModelSize(model: Pick<LoadedModel, 'size_bytes' | 'vram_bytes'>): string {
+  const size = formatBytes(model.size_bytes)
+  return model.vram_bytes === model.size_bytes
+    ? size
+    : `${size} (${formatBytes(model.vram_bytes)} VRAM)`
+}
+
+/**
+ * A loaded model's context window as the chip beside its size: tokens in
+ * binary thousands, the way context windows are named (2048 -> "2K ctx",
+ * 131072 -> "128K ctx"), one decimal when not a whole number. Null -> null, so
+ * the caller omits the chip.
+ */
+export function formatContextLength(tokens: number | null): string | null {
+  if (tokens === null || !Number.isFinite(tokens) || tokens <= 0) return null
+  if (tokens < 1024) return `${Math.round(tokens)} ctx`
+  const thousands = (tokens / 1024).toFixed(1).replace(/\.0$/, '')
+  return `${thousands}K ctx`
+}
+
+/**
+ * When the engine will unload a model, for a tooltip: the absolute clock time
+ * in the viewer's locale and time zone, "Unloads at 10:54". Absolute rather
+ * than a countdown so it never ticks. Null, or a time that does not parse ->
+ * null, so the caller sets no tooltip.
+ */
+export function formatUnloadTime(expiresAt: string | null): string | null {
+  if (expiresAt === null) return null
+  const at = new Date(expiresAt)
+  if (Number.isNaN(at.getTime())) return null
+  return `Unloads at ${at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
 }
 
 /**

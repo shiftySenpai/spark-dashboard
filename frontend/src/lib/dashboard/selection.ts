@@ -20,8 +20,9 @@
  * quietly showing engine A.
  */
 
+import { reportsMetrics } from '@/lib/engineMetrics'
 import { gpuIndexOf, snapshotGpus } from '@/lib/identity'
-import type { MetricsSnapshot } from '@/types/metrics'
+import type { EngineSnapshot, MetricsSnapshot } from '@/types/metrics'
 import type { PageSource } from './pageSource'
 
 /**
@@ -118,14 +119,15 @@ function engineTarget(
     return source.kind === 'all' ? { kind: 'all' } : { kind: 'engine', endpoint: source.endpoint }
   }
   const engines = snapshot?.engines ?? []
-  // The host's default for a multi-engine host is every engine — one row
-  // each, the engine counterpart of the multi-GPU default — since naming one
-  // would hide the rest. A one-engine host follows its engine, preferring one
-  // actually running over one merely detected; a host with nothing detected has
-  // nothing to follow.
+  // The fork's rule stands (see docs/upstream-sync-2026-10-conflicts.md): a
+  // multi-engine host defaults to every engine as its own row, the engine
+  // counterpart of the divided multi-GPU default. Upstream's preference for the
+  // one engine worth looking at is deferred with the rows-vs-aggregate conflict
+  // it belongs to, and still applies where it does not compete — the
+  // single-engine host below, and every page configured for one engine.
   if (engines.length > 1) return { kind: 'all' }
-  const engine = engines.find((e) => e.status.type === 'Running') ?? engines[0]
-  return engine ? { kind: 'engine', endpoint: engine.endpoint } : null
+  const endpoint = defaultEngineEndpoint(engines)
+  return endpoint === null ? null : { kind: 'engine', endpoint }
 }
 
 /**
@@ -147,4 +149,16 @@ function without(chosen: SelectedTargets, key: keyof SelectedTargets): SelectedT
 function defaultGpuTarget(snapshot: Pick<MetricsSnapshot, 'gpu' | 'gpus'>): PageGpuTarget {
   const gpus = snapshotGpus(snapshot)
   return gpus.length > 1 ? { kind: 'all' } : { kind: 'gpu', index: gpuIndexOf(gpus[0]) }
+}
+
+/**
+ * The engine an unconfigured page follows: the first running engine that
+ * reports metrics, then the first running one, and only otherwise the first
+ * detected. A page that opens on a running engine with nothing to show would
+ * read as a host with nothing to show.
+ */
+function defaultEngineEndpoint(engines: readonly EngineSnapshot[]): string | null {
+  const running = engines.filter((engine) => engine.status.type === 'Running')
+  const reporting = running.find(reportsMetrics)
+  return (reporting ?? running[0] ?? engines[0])?.endpoint ?? null
 }

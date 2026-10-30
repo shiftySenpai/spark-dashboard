@@ -63,6 +63,118 @@ export function reportedMetricGroups(
   return new Set(engine.metric_groups ?? METRIC_GROUPS)
 }
 
+/**
+ * The metric group each engine metric belongs to — the grain at which an engine
+ * reports a field or does not, and the grain of a tile. Exhaustive by type: a
+ * field added to `EngineMetrics` does not compile until it is filed here.
+ *
+ * A per-request rate is filed with the latency mean of its phase (prompt rate
+ * with TTFT, generation rate with TPOT), because an engine reports it exactly
+ * when it reports that mean. The percentiles, goodput and histogram buckets of
+ * one dimension all derive from the same histogram, so they share one group.
+ * The backend mirrors this table in `EngineMetrics::reported_only`.
+ */
+export const METRIC_FIELD_GROUP = {
+  tokens_per_sec: 'Throughput',
+  avg_tokens_per_sec: 'Throughput',
+  prompt_tokens_per_sec: 'Throughput',
+  avg_prompt_tokens_per_sec: 'Throughput',
+  total_prompt_tokens: 'Throughput',
+  total_generation_tokens: 'Throughput',
+
+  avg_batch_size: 'BatchSize',
+
+  active_requests: 'ActiveRequests',
+  queued_requests: 'ActiveRequests',
+
+  total_requests: 'RequestTotal',
+
+  swapped_requests: 'Preemptions',
+  preemptions_total: 'Preemptions',
+
+  queue_time_ms: 'QueueTime',
+
+  kv_cache_percent: 'KvCache',
+  kv_cache_is_estimated: 'KvCache',
+
+  prefix_cache_hit_rate: 'PrefixCache',
+  prefix_cache_queries_total: 'PrefixCache',
+
+  spec_decode_draft_tokens_total: 'SpeculativeDecoding',
+  spec_decode_accepted_tokens_total: 'SpeculativeDecoding',
+  spec_decode_drafts_total: 'SpeculativeDecoding',
+  spec_decode_acceptance_rate: 'SpeculativeDecoding',
+  spec_decode_acceptance_rate_live: 'SpeculativeDecoding',
+  spec_decode_mean_acceptance_length: 'SpeculativeDecoding',
+
+  ttft_ms: 'TtftMean',
+  per_request_prompt_tps: 'TtftMean',
+  ttft_percentiles: 'TtftPercentiles',
+  ttft_buckets: 'TtftPercentiles',
+  ttft_goodput_pct: 'TtftPercentiles',
+
+  e2e_latency_ms: 'E2eMean',
+  e2e_percentiles: 'E2ePercentiles',
+  e2e_buckets: 'E2ePercentiles',
+  e2e_goodput_pct: 'E2ePercentiles',
+
+  inter_token_latency_ms: 'ItlMean',
+  itl_percentiles: 'ItlPercentiles',
+  itl_buckets: 'ItlPercentiles',
+  itl_goodput_pct: 'ItlPercentiles',
+
+  tpot_ms: 'TpotMean',
+  per_request_tps: 'TpotMean',
+  tpot_percentiles: 'TpotPercentiles',
+  tpot_buckets: 'TpotPercentiles',
+  tpot_goodput_pct: 'TpotPercentiles',
+} as const satisfies Record<keyof EngineMetrics, MetricGroup>
+
+/** The metric group an engine metric belongs to. */
+export function metricGroupOf(key: keyof EngineMetrics): MetricGroup {
+  return METRIC_FIELD_GROUP[key]
+}
+
+/**
+ * Whether the dashboard can read an engine's metrics endpoint at all: not when
+ * it is switched off, and not when it refused the dashboard's key. Either way
+ * the engine's declaration says what it would report, not what arrives.
+ */
+function metricsReadable(engine: Pick<EngineSnapshot, 'metrics_off' | 'metrics_error'>): boolean {
+  return !engine.metrics_off && !engine.metrics_error
+}
+
+/**
+ * Whether an engine reports any metrics at all: false for one that declares no
+ * group, and for one whose metrics endpoint is off or refused the dashboard's
+ * key — which says nothing about what it would declare once readable. A backend
+ * older than the declaration reported every group, so its engines report
+ * metrics.
+ */
+export function reportsMetrics(
+  engine: Pick<EngineSnapshot, 'metric_groups' | 'metrics_off' | 'metrics_error'>,
+): boolean {
+  return metricsReadable(engine) && reportedMetricGroups(engine).size > 0
+}
+
+/**
+ * Whether an engine enters a combined all-models figure of `group`: it has to be
+ * running, have metrics the dashboard can read (on, and not refusing its key),
+ * and declare the group. Decided by declaration, never by value — an engine that
+ * reports a group but has no sample yet still counts, as it does in "N of M
+ * serving", and adds nothing until one arrives.
+ */
+export function contributesGroup(
+  engine: Pick<EngineSnapshot, 'status' | 'metric_groups' | 'metrics_off' | 'metrics_error'>,
+  group: MetricGroup,
+): boolean {
+  return (
+    engine.status.type === 'Running' &&
+    metricsReadable(engine) &&
+    reportedMetricGroups(engine).has(group)
+  )
+}
+
 /** Whether an engine has metrics worth rendering, and why not when it has not. */
 export type EngineAvailability =
   /** Serving, with metrics. */

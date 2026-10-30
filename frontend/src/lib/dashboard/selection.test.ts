@@ -27,7 +27,11 @@ function gpu(index: number | null): GpuMetrics {
   }
 }
 
-function engine(endpoint: string, status: EngineSnapshot['status'] = { type: 'Running' }): EngineSnapshot {
+function engine(
+  endpoint: string,
+  status: EngineSnapshot['status'] = { type: 'Running' },
+  overrides: Partial<EngineSnapshot> = {},
+): EngineSnapshot {
   return {
     engine_type: 'Vllm',
     endpoint,
@@ -36,6 +40,7 @@ function engine(endpoint: string, status: EngineSnapshot['status'] = { type: 'Ru
     metrics: null,
     recent_requests: [],
     deployment_mode: 'Native',
+    ...overrides,
   }
 }
 
@@ -76,9 +81,7 @@ describe('pageSelection', () => {
     expect(pageSelection(host, {}).engineTarget).toEqual({ kind: 'all' })
   })
 
-  it('still follows every engine when none of them is running', () => {
-    // The target stays "all"; a panel on such a page degrades to the
-    // "no engine running" state, the same as a page configured for all models.
+  it('gives a page configured for all models one row per engine', () => {
     const host = snapshot(
       [gpu(0)],
       [
@@ -87,7 +90,131 @@ describe('pageSelection', () => {
       ],
     )
 
-    expect(pageSelection(host, {}).engineTarget).toEqual({ kind: 'all' })
+    expect(pageSelection(host, {}, ALL_MODELS).engineTarget).toEqual({ kind: 'all' })
+  })
+
+  it('keeps the row view when a session chooses all models on a running host', () => {
+    const host = snapshot([gpu(0)], [
+      engine('http://localhost:8000'),
+      engine('http://localhost:8001'),
+    ])
+
+    expect(pageSelection(host, { engineTarget: { kind: 'all' } }).engineTarget).toEqual({
+      kind: 'all',
+    })
+  })
+
+  // Upstream's preference for which single engine a multi-engine host should
+  // default to. Deferred with the rows-vs-aggregate conflict it belongs to
+  // (docs/upstream-sync-2026-10-conflicts.md): the fork's host default on a
+  // multi-engine host is the row view, so there is no single engine to prefer.
+  // The preference itself still runs for single-engine hosts and for every page
+  // configured to name one.
+  describe.skip('which engine a multi-engine host would prefer (deferred)', () => {
+    it('prefers a running engine that reports metrics over one listed first that reports none', () => {
+      const host = snapshot(
+        [gpu(0)],
+        [
+          engine('http://localhost:8000', { type: 'Running' }, { metric_groups: [] }),
+          engine('http://localhost:8001'),
+        ],
+      )
+
+      expect(pageSelection(host, {}).engineTarget).toEqual({
+        kind: 'engine',
+        endpoint: 'http://localhost:8001',
+      })
+    })
+
+    it('passes over a running engine whose metrics are off', () => {
+      const host = snapshot(
+        [gpu(0)],
+        [
+          engine('http://localhost:8000', { type: 'Running' }, { metrics_off: '--enable-metrics' }),
+          engine('http://localhost:8001'),
+        ],
+      )
+
+      expect(pageSelection(host, {}).engineTarget).toEqual({
+        kind: 'engine',
+        endpoint: 'http://localhost:8001',
+      })
+    })
+
+    it('passes over a running engine whose metrics endpoint refused the key', () => {
+      const host = snapshot(
+        [gpu(0)],
+        [
+          engine('http://localhost:8000', { type: 'Running' }, { metrics_error: 'AuthRequired' }),
+          engine('http://localhost:8001'),
+        ],
+      )
+
+      expect(pageSelection(host, {}).engineTarget).toEqual({
+        kind: 'engine',
+        endpoint: 'http://localhost:8001',
+      })
+    })
+
+    it('falls back to the first running engine when none reports metrics', () => {
+      const host = snapshot(
+        [gpu(0)],
+        [
+          engine('http://localhost:8000', { type: 'Stopped' }),
+          engine('http://localhost:8001', { type: 'Running' }, { metric_groups: [] }),
+          engine('http://localhost:8002', { type: 'Running' }, { metrics_off: '--metrics' }),
+        ],
+      )
+
+      expect(pageSelection(host, {}).engineTarget).toEqual({
+        kind: 'engine',
+        endpoint: 'http://localhost:8001',
+      })
+    })
+
+    it('does not prefer a stopped engine for reporting metrics', () => {
+      const host = snapshot(
+        [gpu(0)],
+        [
+          engine('http://localhost:8000', { type: 'Stopped' }),
+          engine('http://localhost:8001', { type: 'Running' }, { metric_groups: [] }),
+        ],
+      )
+
+      expect(pageSelection(host, {}).engineTarget).toEqual({
+        kind: 'engine',
+        endpoint: 'http://localhost:8001',
+      })
+    })
+  })
+
+  it('keeps a stored source that names an engine reporting nothing', () => {
+    const host = snapshot(
+      [gpu(0)],
+      [
+        engine('http://localhost:8000', { type: 'Running' }, { metric_groups: [] }),
+        engine('http://localhost:8001'),
+      ],
+    )
+
+    expect(
+      pageSelection(host, {}, { kind: 'engine', endpoint: 'http://localhost:8000' }).engineTarget,
+    ).toEqual({ kind: 'engine', endpoint: 'http://localhost:8000' })
+  })
+
+  it('keeps a session choice of an engine reporting nothing', () => {
+    const host = snapshot(
+      [gpu(0)],
+      [
+        engine('http://localhost:8000', { type: 'Running' }, { metric_groups: [] }),
+        engine('http://localhost:8001'),
+      ],
+    )
+
+    expect(
+      pageSelection(host, { engineTarget: { kind: 'engine', endpoint: 'http://localhost:8000' } })
+        .engineTarget,
+    ).toEqual({ kind: 'engine', endpoint: 'http://localhost:8000' })
   })
 
   it('normalizes the index of a GPU reported without one', () => {

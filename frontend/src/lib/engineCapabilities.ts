@@ -24,6 +24,12 @@ export type EngineCapability =
 
 const UNSUPPORTED: Record<EngineType, ReadonlySet<EngineCapability>> = {
   Vllm: new Set(),
+  // SGLang (#129) fills KV, queue time and the percentile families, so it gates
+  // nothing in the row view either.
+  Sglang: new Set(),
+  // Ollama serves KV percentages and the request counters but has no histograms
+  // and no queue measurement, so the percentile-derived tiles go.
+  Ollama: new Set<EngineCapability>(['goodput', 'latencyPercentiles', 'queueTime']),
   LlamaCpp: new Set<EngineCapability>(['kvCache', 'goodput', 'queueTime', 'latencyPercentiles']),
   // Strata reports no KV-usage gauge, no histograms, and no queue-time
   // measurement (it exposes the queue depth, not the wait) — same hidden

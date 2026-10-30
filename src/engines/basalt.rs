@@ -290,10 +290,27 @@ impl EngineAdapter for BasaltAdapter {
         EngineType::Basalt
     }
 
-    /// See the note on `StrataAdapter::metric_groups` — same fork-wide choice:
-    /// the frontend's capability table still decides what a Basalt panel hides.
+    /// Basalt inherits every gap its front has from the front it forked, so the
+    /// declaration is Strata's: no KV-usage gauge, no queue *wait* (a depth, not
+    /// a wait), and no latency histograms — which is what upstream's percentile
+    /// groups carry, goodput included. See `StrataAdapter::metric_groups`.
     fn metric_groups(&self) -> BTreeSet<MetricGroup> {
-        MetricGroup::all()
+        let mut groups = MetricGroup::all();
+        for group in [
+            MetricGroup::KvCache,
+            MetricGroup::QueueTime,
+            MetricGroup::BatchSize,
+            MetricGroup::Preemptions,
+            MetricGroup::E2eMean,
+            MetricGroup::TtftPercentiles,
+            MetricGroup::E2ePercentiles,
+            MetricGroup::ItlPercentiles,
+            MetricGroup::TpotMean,
+            MetricGroup::TpotPercentiles,
+        ] {
+            groups.remove(&group);
+        }
+        groups
     }
 
     fn endpoint(&self) -> &str {
@@ -712,5 +729,48 @@ mod tests {
             display_model("Qwen3.8-FN-NVFP4-BASALT").name,
             "Qwen3.8-FN-NVFP4-BASALT"
         );
+    }
+
+    /// ADR-0004: the declaration is the adapter's, not a frontend table's. The
+    /// final assert is the tripwire — a new `MetricGroup` variant has to be
+    /// judged for this engine here, not silently claimed by `all()`.
+    #[test]
+    fn declares_the_groups_its_front_fills() {
+        let adapter = BasaltAdapter::new(
+            reqwest::Client::new(),
+            "http://127.0.0.1:9".into(),
+            None,
+            None,
+        );
+        let groups = adapter.metric_groups();
+        for absent in [
+            MetricGroup::KvCache,
+            MetricGroup::QueueTime,
+            MetricGroup::BatchSize,
+            MetricGroup::Preemptions,
+            MetricGroup::E2eMean,
+            MetricGroup::TtftPercentiles,
+            MetricGroup::E2ePercentiles,
+            MetricGroup::ItlPercentiles,
+            MetricGroup::TpotMean,
+            MetricGroup::TpotPercentiles,
+        ] {
+            assert!(!groups.contains(&absent), "no field feeds {absent:?}");
+        }
+        for present in [
+            MetricGroup::Throughput,
+            MetricGroup::ActiveRequests,
+            MetricGroup::RequestTotal,
+            MetricGroup::PrefixCache,
+            MetricGroup::SpeculativeDecoding,
+            MetricGroup::TtftMean,
+            MetricGroup::ItlMean,
+        ] {
+            assert!(
+                groups.contains(&present),
+                "metrics are computed for {present:?}"
+            );
+        }
+        assert_eq!(groups.len() + 10, MetricGroup::ALL.len());
     }
 }

@@ -153,8 +153,16 @@ struct RunArgs {
     #[arg(long, env = "SPARK_DASHBOARD_SIMULATE_GPUS", default_value_t = 0)]
     simulate_gpus: u32,
 
-    /// Manually specify engine type (use with --engine-url): one of vllm,
-    /// llama.cpp, strata, infernix, basalt
+    /// Manually specify engine type: vllm, sglang, llamacpp, ollama, strata,
+    /// infernix or basalt (use with --engine-url).
+    ///
+    /// llama.cpp's llama-server is also accepted as llama.cpp or llama-cpp.
+    /// It serves metrics only when started with --metrics; without it the
+    /// metric panels say so and name the flag.
+    ///
+    /// Ollama has no metric panels: it exposes no server-side metrics, so the
+    /// dashboard shows only whether its server is up and which models it has
+    /// loaded, and every metric panel bound to it says "not reported".
     #[arg(
         long,
         value_name = "TYPE",
@@ -164,6 +172,12 @@ struct RunArgs {
     engine: Vec<String>,
 
     /// Manually specify engine endpoint URL (use with --engine)
+    ///
+    /// Detection finds an Ollama server where its OLLAMA_HOST binds it when
+    /// it can read the server's environment, and otherwise — Ollama usually
+    /// runs as its own user — probes Ollama's default, 127.0.0.1:11434. An
+    /// Ollama bound elsewhere is configured here: --engine ollama
+    /// --engine-url http://<host>:<port>.
     #[arg(
         long,
         value_name = "URL",
@@ -226,6 +240,29 @@ fn main() -> ExitCode {
     }
 }
 
+/// The engines configured by hand: each `--engine` paired by position with
+/// its `--engine-url`. An unknown type is logged and left out.
+fn engine_overrides(args: &RunArgs, api_keys: &ApiKeyResolver) -> Vec<EngineOverride> {
+    args.engine
+        .iter()
+        .zip(args.engine_url.iter())
+        .filter_map(|(engine_str, url)| {
+            let engine_type = match parse_engine_type(engine_str) {
+                Some(engine_type) => engine_type,
+                None => {
+                    tracing::warn!("Unknown engine type '{}', ignoring override", engine_str);
+                    return None;
+                }
+            };
+            Some(EngineOverride {
+                engine_type,
+                endpoint: url.clone(),
+                api_key: api_keys.resolve(url),
+            })
+        })
+        .collect()
+}
+
 fn run_server(args: RunArgs) -> Result<(), Box<dyn std::error::Error>> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -267,25 +304,7 @@ async fn run_server_inner(args: RunArgs) -> Result<(), Box<dyn std::error::Error
         }
     }
 
-    let overrides: Vec<EngineOverride> = args
-        .engine
-        .iter()
-        .zip(args.engine_url.iter())
-        .filter_map(|(engine_str, url)| {
-            let engine_type = match parse_engine_type(engine_str) {
-                Some(t) => t,
-                None => {
-                    tracing::warn!("Unknown engine type '{}', ignoring override", engine_str);
-                    return None;
-                }
-            };
-            Some(EngineOverride {
-                engine_type,
-                endpoint: url.clone(),
-                api_key: api_keys.resolve(url),
-            })
-        })
-        .collect();
+    let overrides = engine_overrides(&args, &api_keys);
 
     if !overrides.is_empty() {
         tracing::info!("Manual engine overrides: {:?}", overrides);
@@ -422,6 +441,8 @@ async fn run_server_inner(args: RunArgs) -> Result<(), Box<dyn std::error::Error
 fn parse_engine_type(value: &str) -> Option<EngineType> {
     match value.trim().to_lowercase().as_str() {
         "vllm" => Some(EngineType::Vllm),
+        "sglang" => Some(EngineType::Sglang),
+        "ollama" => Some(EngineType::Ollama),
         "llama.cpp" | "llama-cpp" | "llamacpp" | "llama" => Some(EngineType::LlamaCpp),
         "strata" => Some(EngineType::Strata),
         "infernix" => Some(EngineType::Infernix),
@@ -479,7 +500,10 @@ mod tests {
         assert_eq!(parse_engine_type("Basalt"), Some(EngineType::Basalt));
         assert_eq!(parse_engine_type("llama.cpp"), Some(EngineType::LlamaCpp));
         assert_eq!(parse_engine_type("llamacpp"), Some(EngineType::LlamaCpp));
-        assert_eq!(parse_engine_type(" ollama "), None);
+        assert_eq!(parse_engine_type("SGLang"), Some(EngineType::Sglang));
+        // Trimming is deliberate: a shell line continuation leaves a space.
+        assert_eq!(parse_engine_type(" ollama "), Some(EngineType::Ollama));
+        assert_eq!(parse_engine_type("vllm2"), None);
     }
 
     #[test]
@@ -542,6 +566,37 @@ mod tests {
                 );
                 assert_eq!(args.engine_api_key, vec!["key-a", "key-b"]);
             },
+        );
+    }
+
+    /// Each engine type is configured by its CLI name, in any case; an
+    /// unknown one is left out rather than guessed.
+    #[test]
+    fn engine_flags_name_each_engine_type() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let args = parse(&[
+            "--engine",
+            "vllm,SGLang,ollama,llamacpp,llama.cpp,Llama-CPP,llamafile",
+            "--engine-url",
+            "http://127.0.0.1:8000,http://127.0.0.1:30000,http://127.0.0.1:11434,\
+             http://127.0.0.1:9931,http://127.0.0.1:8080,http://127.0.0.1:8081,\
+             http://127.0.0.1:8082",
+        ]);
+        let overrides: Vec<_> = engine_overrides(&args, &ApiKeyResolver::default())
+            .into_iter()
+            .map(|o| (o.engine_type, o.endpoint))
+            .collect();
+        assert_eq!(
+            overrides,
+            [
+                (EngineType::Vllm, "http://127.0.0.1:8000".to_string()),
+                (EngineType::Sglang, "http://127.0.0.1:30000".to_string()),
+                (EngineType::Ollama, "http://127.0.0.1:11434".to_string()),
+                // llama.cpp under each of its three spellings.
+                (EngineType::LlamaCpp, "http://127.0.0.1:9931".to_string()),
+                (EngineType::LlamaCpp, "http://127.0.0.1:8080".to_string()),
+                (EngineType::LlamaCpp, "http://127.0.0.1:8081".to_string()),
+            ]
         );
     }
 

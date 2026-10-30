@@ -171,9 +171,9 @@ describe('the page configuration control', () => {
       expect(screen.queryByRole('region', { name: 'Page configuration' })).not.toBeInTheDocument(),
     )
 
-    // The following panel shows one row per engine — each engine its own
-    // figure under its own name — and the pinned panel stays on the engine its
-    // label promises.
+    // The following panel divides into one row per engine — each engine its own
+    // figure under its own name — rather than wearing the combined sum; the
+    // pinned panel stays on the engine its label promises.
     expect(within(followPanel()).getByText('120.0 tok/s')).toBeInTheDocument()
     expect(within(followPanel()).getByText('640.0 tok/s')).toBeInTheDocument()
     expect(within(pinnedPanel()).getByText('120.0')).toBeInTheDocument()

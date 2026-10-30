@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { TimeSeriesChart } from '@/components/charts/TimeSeriesChart'
-import { engineDisplayName, engineIconSrc, formatEndpoint, shortModelName } from '@/lib/format'
+import { engineDisplayName, engineIconSrc, engineModelLabel, formatEndpoint } from '@/lib/format'
 import { readEngineLabel } from '@/lib/engineLabelStore'
 import { getProviderLogo } from '@/lib/providerLogo'
 import { engineKey } from '@/lib/identity'
@@ -65,9 +65,11 @@ export function MultiEnginePanelBody({
         const note = value.note ?? row.note
         const { engine } = row
         const key = engineKey(engine)
+        // The operator's own name first (fork-only label store), then what the
+        // engine reports for itself, then just the engine type.
         const label =
           readEngineLabel(key) ??
-          (engine.model?.name ? shortModelName(engine.model.name) : null) ??
+          engineModelLabel(engine) ??
           engineDisplayName(engine.engine_type)
         const logo = getProviderLogo(engine.model?.name)
 

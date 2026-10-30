@@ -4,7 +4,12 @@ import { usePageSelection } from '@/hooks/usePageSelection'
 import { resolveEngineBinding } from '@/lib/dashboard/bindings'
 import { panelMetricGroups } from '@/lib/dashboard/panels'
 import { pageSelection } from '@/lib/dashboard/selection'
-import { aggregateEngineMetrics } from '@/lib/engineAggregate'
+import {
+  aggregateEngines,
+  asEngineMetrics,
+  panelCoverage,
+  type GroupCoverage,
+} from '@/lib/engineAggregate'
 import {
   engineAvailability,
   engineMetricReader,
@@ -69,8 +74,9 @@ interface EngineReadings {
   series: (name: EngineSeriesName) => DataPoint[]
   /**
    * Whether the target reports a metric group. A panel showing several groups
-   * asks this to omit the parts that are not reported — never a zero or a dash
-   * in their place; a panel whose groups are all unreported never gets here.
+   * asks this per tile: a tile whose group is not reported keeps its slot and
+   * reads "not reported" — never a zero or a dash — and its chart line is not
+   * drawn. A panel whose groups are all unreported never gets here.
    */
   reports: (group: MetricGroup) => boolean
 }
@@ -79,14 +85,36 @@ interface EngineReadings {
 export type EnginePanelResolution =
   | (ResolvedEngineTarget & EngineReadings)
   /** The combined figures, read through the same reader and series shape a
-   *  single engine uses — which is what lets one panel render either. */
-  | (AggregateEngineTarget & EngineReadings)
+   *  single engine uses — which is what lets one panel render either. Each
+   *  figure combines only the engines that report its group; `coverage` says
+   *  how many that is, per group the panel shows. */
+  | (AggregateEngineTarget & EngineReadings & { coverage: GroupCoverage })
   /**
    * The engine resolved, and reports none of the metric groups the panel shows
    * — a property of the engine rather than a moment in its life, so the panel
    * says so in place of its data and keeps its slot (ADR-0004).
    */
   | { status: 'not-reported'; engine: EngineSnapshot; groups: readonly MetricGroup[] }
+  /**
+   * The all-models counterpart of `not-reported`: engines are serving, and none
+   * of them reports any of the groups the panel shows — so the combination has
+   * nothing to combine, and the panel says so rather than showing a zero.
+   */
+  | { status: 'not-reported-by-any'; groups: readonly MetricGroup[] }
+  /**
+   * The engine resolved and is serving, but runs with its metrics endpoint
+   * switched off by a launch flag. Not the state above — the engine *would*
+   * report these groups, they are merely unswitched-on — so the panel names
+   * the flag instead of calling the engine silent (ADR-0004).
+   */
+  | { status: 'metrics-off'; engine: EngineSnapshot; flag: string }
+  /**
+   * The engine resolved and is serving, and its metrics endpoint refused the
+   * dashboard for want of the engine's API key. Neither `not-reported` nor
+   * `metrics-off`: the metrics exist and are on — the remedy is a key on the
+   * dashboard's side, said the way a refused `/v1/models` says it.
+   */
+  | { status: 'metrics-refused'; engine: EngineSnapshot }
   /** The engine resolved, and has no metrics yet — starting, or loading a model. */
   | { status: 'starting'; engine: EngineSnapshot }
   /** The engine is serving but its `/metrics` endpoint is disabled (llama.cpp
@@ -259,22 +287,45 @@ export function useEnginePanel(panel: DashboardPanel): EnginePanelResolution {
       // Recomputed from the snapshot the target was resolved against, so the
       // tiles and the target agree; the series were ingested under the
       // all-engines key by the same aggregation.
-      const metrics = aggregateEngineMetrics(snapshot?.engines ?? [])
+      const aggregate = aggregateEngines(snapshot?.engines ?? [])
+      const metrics = asEngineMetrics(aggregate)
       if (!metrics) return { status: 'unselected' }
+
+      // A group the combination reports is one at least one running engine
+      // enters — by declaration, so a host running only vLLM reports every
+      // group, exactly as the combination always has.
+      const { coverage } = aggregate
+      const reports = (group: MetricGroup) => coverage.included[group] > 0
+      if (groups.length > 0 && !groups.some(reports)) {
+        return { status: 'not-reported-by-any', groups }
+      }
 
       return {
         ...target,
         metric: <K extends keyof EngineMetrics>(key: K) => metrics[key],
         series: (name) => store.getChartData(engineSeries(name, ALL_ENGINES_KEY), window),
-        // The combination is unchanged by metric groups for now: it reads as
-        // reporting every group, as it always has. Combining only the engines
-        // that report a metric is its own change (#130).
-        reports: () => true,
+        reports,
+        coverage: panelCoverage(coverage, groups),
       }
     }
     if (target.status !== 'resolved') return target
 
     const { engine } = target
+    // Asked before any other engine state: "has no metrics yet" would promise
+    // data that is coming, and "does not report" would blame the engine —
+    // while the truth is a launch flag the operator can act on today. A
+    // starting engine is not at risk of the wrong message: the flag is only
+    // latched by a `/metrics` answer, and a server that is not up yet refuses
+    // the connection instead of answering it.
+    if (engine.metrics_off) {
+      return { status: 'metrics-off', engine, flag: engine.metrics_off }
+    }
+    // On the same terms: the backend carries the refusal only while the engine
+    // runs, and no traffic or relaunch fixes it — only the engine's API key.
+    if (engine.metrics_error === 'AuthRequired') {
+      return { status: 'metrics-refused', engine }
+    }
+
     const reported = reportedMetricGroups(engine)
     // Asked before whether the engine is serving: "does not report" is true in
     // every state the engine can be in, while "is not running" or "has no

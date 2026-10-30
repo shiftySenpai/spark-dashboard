@@ -6,7 +6,7 @@ import { supportsCapability } from '@/lib/engineCapabilities'
 import { combinedGoodput, DEFAULT_SLO, formatSloThreshold, recomputeGoodputPct } from '@/lib/slo'
 import { EnginePanelBody } from './EnginePanelBody'
 import { engineIdentity } from './engineLabel'
-import { EnginePanelNotice, PanelNotice } from './PanelNotice'
+import { EnginePanelNotice } from './PanelNotice'
 import { MultiEnginePanelBody } from './MultiEnginePanelBody'
 import { useEnginePanel, useEngineRows } from './useEnginePanel'
 import type { PanelContentProps } from '../panelRegistry'
@@ -24,6 +24,11 @@ import type { PanelContentProps } from '../panelRegistry'
  * Thresholds are per model and stored in the browser, which is why the control
  * sits in the panel: they are one operator's reading of their own workload, not
  * part of the shared dashboard document.
+ *
+ * Goodput is read off a latency's percentiles histogram, so each latency's tile
+ * follows its own percentiles group: one the engine does not report keeps its
+ * slot, says "not reported", and stays out of the combined figure — which is
+ * itself not reported when none of the latencies it combines is (ADR-0004).
  */
 export function EngineSloGoodputPanel({ panel }: PanelContentProps) {
   const rows = useEngineRows(panel)
@@ -109,29 +114,27 @@ export function EngineSloGoodputPanel({ panel }: PanelContentProps) {
     )
   }
 
-  // Goodput is recomputed from latency histogram buckets; an engine that ships
-  // none (llama.cpp) cannot be scored against an SLO, so the all-dashes grid
-  // and its threshold editor would read as a fault. Say so instead.
-  if (
-    resolution.status === 'resolved' &&
-    !supportsCapability(resolution.engine.engine_type, 'goodput')
-  ) {
-    return (
-      <PanelNotice>
-        Goodput needs latency percentiles, which this engine does not expose.
-      </PanelNotice>
-    )
-  }
-
-  const { metric } = resolution
-  const ttft = recomputeGoodputPct(metric('ttft_buckets'), thresholds.ttftMs)
-    ?? metric('ttft_goodput_pct')
-  const itl = recomputeGoodputPct(metric('itl_buckets'), thresholds.itlMs)
-    ?? metric('itl_goodput_pct')
-  const e2e = recomputeGoodputPct(metric('e2e_buckets'), thresholds.e2eMs)
-    ?? metric('e2e_goodput_pct')
-  const tpot = recomputeGoodputPct(metric('tpot_buckets'), thresholds.tpotMs)
-    ?? metric('tpot_goodput_pct')
+  // Single view: goodput is recomputed from latency histogram buckets, and a
+  // latency whose percentiles group the engine does not report is not scored at
+  // all — its tile keeps its slot and says so (ADR-0004). The capability table
+  // this panel used to consult is the same signal, read from the wrong side.
+  const { metric, reports } = resolution
+  const ttftReported = reports('TtftPercentiles')
+  const itlReported = reports('ItlPercentiles')
+  const e2eReported = reports('E2ePercentiles')
+  const tpotReported = reports('TpotPercentiles')
+  const ttft = ttftReported
+    ? (recomputeGoodputPct(metric('ttft_buckets'), thresholds.ttftMs) ?? metric('ttft_goodput_pct'))
+    : null
+  const itl = itlReported
+    ? (recomputeGoodputPct(metric('itl_buckets'), thresholds.itlMs) ?? metric('itl_goodput_pct'))
+    : null
+  const e2e = e2eReported
+    ? (recomputeGoodputPct(metric('e2e_buckets'), thresholds.e2eMs) ?? metric('e2e_goodput_pct'))
+    : null
+  const tpot = tpotReported
+    ? (recomputeGoodputPct(metric('tpot_buckets'), thresholds.tpotMs) ?? metric('tpot_goodput_pct'))
+    : null
 
   return (
     <EnginePanelBody
@@ -148,12 +151,33 @@ export function EngineSloGoodputPanel({ panel }: PanelContentProps) {
       tiles={
         <div className="grid grid-cols-2 gap-1.5">
           <div className="col-span-2">
-            <GoodputTile label="Combined" pct={combinedGoodput(ttft, itl, e2e)} emphasize />
+            <GoodputTile
+              label="Combined"
+              pct={combinedGoodput(ttft, itl, e2e)}
+              emphasize
+              notReported={!ttftReported && !itlReported && !e2eReported}
+            />
           </div>
-          <GoodputTile label={`TTFT ≤ ${formatSloThreshold(thresholds.ttftMs)}`} pct={ttft} />
-          <GoodputTile label={`ITL ≤ ${formatSloThreshold(thresholds.itlMs)}`} pct={itl} />
-          <GoodputTile label={`TPOT ≤ ${formatSloThreshold(thresholds.tpotMs)}`} pct={tpot} />
-          <GoodputTile label={`E2E ≤ ${formatSloThreshold(thresholds.e2eMs)}`} pct={e2e} />
+          <GoodputTile
+            label={`TTFT ≤ ${formatSloThreshold(thresholds.ttftMs)}`}
+            pct={ttft}
+            notReported={!ttftReported}
+          />
+          <GoodputTile
+            label={`ITL ≤ ${formatSloThreshold(thresholds.itlMs)}`}
+            pct={itl}
+            notReported={!itlReported}
+          />
+          <GoodputTile
+            label={`TPOT ≤ ${formatSloThreshold(thresholds.tpotMs)}`}
+            pct={tpot}
+            notReported={!tpotReported}
+          />
+          <GoodputTile
+            label={`E2E ≤ ${formatSloThreshold(thresholds.e2eMs)}`}
+            pct={e2e}
+            notReported={!e2eReported}
+          />
         </div>
       }
     />

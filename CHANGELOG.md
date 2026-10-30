@@ -1,5 +1,66 @@
 # Changelog
 
+## [0.16.0](https://github.com/niklasfrick/spark-dashboard/compare/spark-dashboard-v0.15.0...spark-dashboard-v0.16.0) (2026-10-16)
+
+
+### Features
+
+* **engines:** declare metric groups at the tile grain ([6fd615c](https://github.com/niklasfrick/spark-dashboard/commit/6fd615ce028d9162a440b257c1f335b0bc498671))
+* **engines:** detect Ollama servers and containers without configuration ([f057946](https://github.com/niklasfrick/spark-dashboard/commit/f057946d6c3caba25fbc5e5ca2dca5da6be834d5)), closes [#132](https://github.com/niklasfrick/spark-dashboard/issues/132)
+* **engines:** monitor SGLang engines, detected and reported per type ([e1997cb](https://github.com/niklasfrick/spark-dashboard/commit/e1997cbbe478df4dfba0869d229606313b755f67))
+* **engines:** report an Ollama server and the models it has loaded ([aec8fb7](https://github.com/niklasfrick/spark-dashboard/commit/aec8fb7b191f8d8f7341b9694bc38af28dea9c96)), closes [#132](https://github.com/niklasfrick/spark-dashboard/issues/132)
+* **frontend:** list an Ollama engine's loaded models in the Engine panel ([6d45c87](https://github.com/niklasfrick/spark-dashboard/commit/6d45c87c0629960a2628b09b066ca40dd4bf8689)), closes [#132](https://github.com/niklasfrick/spark-dashboard/issues/132)
+* **frontend:** name an Ollama engine by the models it has loaded ([cbf451d](https://github.com/niklasfrick/spark-dashboard/commit/cbf451d4300ec3c60c427149bb71e1bcccf308fb)), closes [#132](https://github.com/niklasfrick/spark-dashboard/issues/132)
+
+
+### Bug Fixes
+
+* **engines:** build engine detection on macOS ([a580916](https://github.com/niklasfrick/spark-dashboard/commit/a580916225d1aedafa0604f99bb7dc2d79094e4a)), closes [#129](https://github.com/niklasfrick/spark-dashboard/issues/129)
+* **engines:** combine every label series a metric is split across ([29d0d70](https://github.com/niklasfrick/spark-dashboard/commit/29d0d70e7b634fc46437d0dc30a091e4d6e61f9d)), closes [#129](https://github.com/niklasfrick/spark-dashboard/issues/129)
+* **engines:** detect each process and container as one engine ([f9daa37](https://github.com/niklasfrick/spark-dashboard/commit/f9daa377c0bc2077aa1f07849a5298c3972f226e)), closes [#129](https://github.com/niklasfrick/spark-dashboard/issues/129)
+* **engines:** detect SGLang releases that predate /ready ([d1d4075](https://github.com/niklasfrick/spark-dashboard/commit/d1d4075040c1247ad92d084ed52b598b02994a81))
+* **engines:** end SGLang warmup on its own request counter ([e9c1aa1](https://github.com/niklasfrick/spark-dashboard/commit/e9c1aa1fed26cb135d0ba28d14ba91bb4fd272b7)), closes [#129](https://github.com/niklasfrick/spark-dashboard/issues/129)
+* **engines:** identify SGLang by its cheap routes, with the API key ([add7b6b](https://github.com/niklasfrick/spark-dashboard/commit/add7b6bd430fdf75251a4a6dfe68f3874b0d6793)), closes [#129](https://github.com/niklasfrick/spark-dashboard/issues/129)
+* **engines:** read command lines in the process scan ([d0b64e2](https://github.com/niklasfrick/spark-dashboard/commit/d0b64e2ede0254ee152eb5a578dcb011dc63a627))
+* **engines:** read SGLang scrapes through the shared parser ([bc726a1](https://github.com/niklasfrick/spark-dashboard/commit/bc726a1cbd8872c1a77b721b1d1e54bc3df7136c)), closes [#129](https://github.com/niklasfrick/spark-dashboard/issues/129)
+* **engines:** report SGLang's acceptance length without the bonus token ([d48e21d](https://github.com/niklasfrick/spark-dashboard/commit/d48e21ddcfb679c9de29a8a5c5d6f6233da35319)), closes [#129](https://github.com/niklasfrick/spark-dashboard/issues/129)
+* **engines:** say SGLang metrics are off only when the route is missing ([7670758](https://github.com/niklasfrick/spark-dashboard/commit/7670758439f7164cdeab619942e9689f709bc9f3)), closes [#129](https://github.com/niklasfrick/spark-dashboard/issues/129)
+* **engines:** SGLang declares no TPOT, batch size or preemption groups ([56c558e](https://github.com/niklasfrick/spark-dashboard/commit/56c558ebd3497e14a85aae8bea85926d8f9a04d5))
+* **engines:** tell an idle SGLang drafter from a server without one ([3ff09a3](https://github.com/niklasfrick/spark-dashboard/commit/3ff09a3e7d262dd75e3bab2df034b1d69c46ce3e)), closes [#129](https://github.com/niklasfrick/spark-dashboard/issues/129)
+* **frontend:** combine SGLang's acceptance figures into all models ([2eb63c4](https://github.com/niklasfrick/spark-dashboard/commit/2eb63c4a7116ec6ea15433adac0bb8cd17cb8127)), closes [#129](https://github.com/niklasfrick/spark-dashboard/issues/129)
+
+## [0.15.0](https://github.com/niklasfrick/spark-dashboard/compare/spark-dashboard-v0.14.0...spark-dashboard-v0.15.0) (2026-10-15)
+
+
+### Features
+
+* **frontend:** add a GPU PCIe panel ([1ea2780](https://github.com/niklasfrick/spark-dashboard/commit/1ea2780c8f95286c84711b946b36dc5b86eb83b9)), closes [#98](https://github.com/niklasfrick/spark-dashboard/issues/98)
+* **frontend:** combine only the engines that report a metric group ([23e9cd9](https://github.com/niklasfrick/spark-dashboard/commit/23e9cd9e6544ab8c53df1bf91228ccb5631a6d93)), closes [#130](https://github.com/niklasfrick/spark-dashboard/issues/130)
+* **frontend:** file each engine metric under its metric group ([6ce64a1](https://github.com/niklasfrick/spark-dashboard/commit/6ce64a12a1a492ad574752a6dce191446fa90c19)), closes [#130](https://github.com/niklasfrick/spark-dashboard/issues/130)
+* **frontend:** open an unconfigured page on an engine that reports metrics ([0bf40aa](https://github.com/niklasfrick/spark-dashboard/commit/0bf40aa219233b57e730dda3114152a949dd8099))
+* **frontend:** rotate a page's engine for wall displays ([875a5aa](https://github.com/niklasfrick/spark-dashboard/commit/875a5aa443ad44b869bb924dc76750060bb77b7f))
+* **frontend:** say how many engines all-models figures cover ([6ba4631](https://github.com/niklasfrick/spark-dashboard/commit/6ba4631e4d23b6e3eb8fd87479bb83a073908859)), closes [#130](https://github.com/niklasfrick/spark-dashboard/issues/130)
+* **frontend:** say when an engine does not report a panel's metrics ([8b283ba](https://github.com/niklasfrick/spark-dashboard/commit/8b283bafe977437ba0a12e9ce7c8380b94d77c3d)), closes [#128](https://github.com/niklasfrick/spark-dashboard/issues/128)
+* **frontend:** start a new page from the Legacy layout ([bb41e33](https://github.com/niklasfrick/spark-dashboard/commit/bb41e33a0819c89011768de6e95a833c3d038a9a))
+* **frontend:** word all-models coverage and unreported groups ([7e2e24c](https://github.com/niklasfrick/spark-dashboard/commit/7e2e24cbf661c81e2192145d271a8384937a1dcb)), closes [#130](https://github.com/niklasfrick/spark-dashboard/issues/130)
+* **metrics:** engines declare the metric groups they report ([091838b](https://github.com/niklasfrick/spark-dashboard/commit/091838b9947b9942b53f1205aab06e7b2e871212)), closes [#128](https://github.com/niklasfrick/spark-dashboard/issues/128)
+* **metrics:** report per-GPU PCIe throughput ([e5887dd](https://github.com/niklasfrick/spark-dashboard/commit/e5887dd9769e8664931dc68a016014a8c9a19719)), closes [#98](https://github.com/niklasfrick/spark-dashboard/issues/98)
+
+
+### Bug Fixes
+
+* **frontend:** keep the engine's identity on one line in a wide, short panel ([91d2f7d](https://github.com/niklasfrick/spark-dashboard/commit/91d2f7dcc8d6f68816a4560ee550b24c1312daf4))
+* **frontend:** keep the SLO settings dialog on its cog while the grid moves it ([130579e](https://github.com/niklasfrick/spark-dashboard/commit/130579e7b5c90d2f651fb0a11531706e8e056aca))
+* **frontend:** keep the SLO settings dialog on screen and outside the panel's clip ([9db55bf](https://github.com/niklasfrick/spark-dashboard/commit/9db55bf078d2e9dad6e0c146c1a0483bd57022f9)), closes [#123](https://github.com/niklasfrick/spark-dashboard/issues/123)
+* **frontend:** let a page take its measured row height without animating ([556b4ec](https://github.com/niklasfrick/spark-dashboard/commit/556b4ec0fad79ac9b3228db553296fd483f37da1))
+* **frontend:** stack a page opened at phone width in reading order ([d628f4d](https://github.com/niklasfrick/spark-dashboard/commit/d628f4d87a59947fd1ec6fb3c98efd9d1c8ec1ca)), closes [#139](https://github.com/niklasfrick/spark-dashboard/issues/139)
+* **metrics:** read disk I/O rates from /proc/diskstats ([53849d5](https://github.com/niklasfrick/spark-dashboard/commit/53849d55fe968166a44e3bf3c5cc2687e9d371b8)), closes [#118](https://github.com/niklasfrick/spark-dashboard/issues/118)
+
+
+### Dependencies & Chores
+
+* **deps:** update async-trait to 0.1.92 ([fad0b96](https://github.com/niklasfrick/spark-dashboard/commit/fad0b96cfc48e7a1a6083c2c4f9405b2ca07deac))
+
 ## [0.14.0](https://github.com/niklasfrick/spark-dashboard/compare/spark-dashboard-v0.13.0...spark-dashboard-v0.14.0) (2026-09-04)
 
 

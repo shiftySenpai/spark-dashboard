@@ -4,7 +4,8 @@ Real-time hardware and LLM inference monitoring for Linux systems with NVIDIA
 GPUs. Developed and tested on the NVIDIA DGX Spark, but works on any Linux
 host with NVIDIA drivers — discrete-GPU workstations, DGX boxes, cloud VMs.
 A Rust backend collects GPU, CPU, memory, disk, and network metrics alongside
-vLLM engine statistics and streams them over WebSocket to a React frontend.
+vLLM, SGLang and llama.cpp engine statistics (plus status and loaded models for
+Ollama) and streams them over WebSocket to a React frontend.
 
 ![Stack](https://img.shields.io/badge/Rust-Axum-orange) ![Stack](https://img.shields.io/badge/React_19-TypeScript-blue) ![Stack](https://img.shields.io/badge/Tailwind_CSS_4-06B6D4) ![Stack](https://img.shields.io/badge/Vite_8-646CFF) ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -80,9 +81,9 @@ for details on what each script does.
   (e.g. DGX Spark GB10, GH200)
 - Disk and network I/O throughput
 
-**LLM Engine Monitoring** (vLLM, llama.cpp, Strata, Infernix and Basalt — each
-from its own metrics surface: Prometheus for vLLM/llama.cpp/Infernix, JSON for
-Strata and its fork Basalt)
+**LLM Engine Monitoring** (vLLM, SGLang, llama.cpp and Infernix from their
+Prometheus metrics; Strata and its fork Basalt from their own JSON `/metrics`)
+**LLM Engine Monitoring** (vLLM, SGLang and llama.cpp via Prometheus metrics)
 - Tokens per second (generation + prompt)
 - Time to first token, inter-token latency, end-to-end latency, queue time
 - Active/queued requests, batch size
@@ -92,6 +93,13 @@ Strata and its fork Basalt)
   is read off the engine's own launch, or typed into the Settings dialog, and
   never shown back — see [Engine API keys](#engine-api-keys)
 - SLO Goodput
+
+**Ollama** is detected and shown, but has no metric panels: it exposes no
+server-side metrics, so there is nothing to chart and no flag that adds any.
+An Ollama engine shows its status, the models it has loaded right now (name,
+parameter size, quantization, size) and its GPU; every metric panel bound to it
+says "not reported". An Ollama server is one engine however many models come
+and go, and one with nothing loaded is running and idle.
 
 **Multi-Engine Support**
 - Run and monitor any number of inference engines side by side — each
@@ -299,7 +307,7 @@ spark-dashboard service status
       --state-dir <DIR>       Directory for saved state [default: /var/lib/spark-dashboard] [env: SPARK_DASHBOARD_STATE_DIR]
       --gpu-index <IDX>       Optional NVML GPU index to monitor [env: SPARK_DASHBOARD_GPU_INDEX]
       --simulate-gpus <N>     Append N fictive GPUs with simulated data (dev aid) [env: SPARK_DASHBOARD_SIMULATE_GPUS]
-      --engine <TYPE>         Manual engine type: vllm, llama.cpp, strata or infernix [env: SPARK_DASHBOARD_ENGINE]
+      --engine <TYPE>         Manual engine type: vllm, sglang, llamacpp, ollama, strata, infernix or basalt [env: SPARK_DASHBOARD_ENGINE]
       --engine-url <URL>      Manual engine endpoint (requires --engine) [env: SPARK_DASHBOARD_ENGINE_URL]
       --engine-api-key <KEY>  API key for an endpoint, paired by index with --engine-url [env: SPARK_DASHBOARD_ENGINE_API_KEY]
       --provider-api-key <KEY> Fallback API key for any endpoint [env: SPARK_DASHBOARD_PROVIDER_API_KEY]
@@ -308,22 +316,67 @@ spark-dashboard service status
 
 On multi-GPU hosts, Spark Dashboard monitors all available NVIDIA GPUs by
 default. Use `--gpu-index` to focus on one device. Engines are auto-detected via
-process scan and Docker API. Use `--engine` and `--engine-url` to override when
-auto-detection doesn't work. For a host-systemd installation, put the same
+process scan and Docker API (vLLM, SGLang, llama.cpp and Ollama on their
+default ports 8000, 30000, 9931 — 8080 before llama.cpp v0.7.0 — and 11434;
+Strata, its fork Basalt, and Infernix by their own binary and front process,
+Basalt reading its `--config` JSON for the port it serves).
+Use `--engine` and `--engine-url` to override when auto-detection doesn't work. For a host-systemd installation, put the same
 values in `/etc/spark-dashboard/config.env` as `SPARK_DASHBOARD_ENGINE` and
 `SPARK_DASHBOARD_ENGINE_URL`; comma-separated engine and URL values are paired
 by position.
 
-For auth-gated deployments — vLLM started with `--api-key`, or
-[`strata serve --engine strata --api-key`](#engine-api-keys) — pass
-`--engine-api-key` (index-paired with `--engine-url`) for a specific endpoint,
-or set `SPARK_DASHBOARD_PROVIDER_API_KEY` as a fallback for endpoints nothing
-else covers. Keys are matched by endpoint URL, so a mixed host (one gated
-engine, two open ones, one of each reading a different token) works; see
+SGLang publishes its metrics endpoint only when started with `--enable-metrics`;
+without it the dashboard still shows the engine's status, model and GPU, and
+every metric panel names the flag instead of guessing. SGLang reports the
+metric groups its version exposes — acceptance rate and length for speculative
+decoding are gauges there, so vLLM's draft/accepted token counters stay "not
+reported" on an SGLang engine.
+
+llama.cpp (`llama-server`) is detected with no configuration: a host process or
+a container running `llama-server` is found and confirmed as llama.cpp by its
+own API. It listens on its `--port` or `LLAMA_ARG_PORT`, otherwise on its
+default: 9931 from llama.cpp v0.7.0, 8080 on earlier releases and in the
+official Docker image; when the dashboard can't read which, it tries both. A
+container is reached on the host network or on the host port that publishes its
+listening port; one that publishes nothing is out of reach from the host. To
+point at one by hand, pass `--engine llamacpp` (`llama.cpp` and `llama-cpp` are
+accepted too) with `--engine-url`. It reports throughput, running and queued
+requests, mean inter-token latency and speculative decoding; everything else
+(time to first token, end-to-end latency, queue time, KV and prefix cache,
+percentiles) reads "not reported" rather than a stand-in value. Like SGLang, it
+publishes metrics only when started with `--metrics`; without it every metric
+panel says metrics are off and names the flag. If the server was started with
+`--api-key`, its metrics endpoint needs the dashboard's key too: pass it with
+`--engine-api-key`, or with `--provider-api-key` (`SPARK_DASHBOARD_PROVIDER_API_KEY`)
+for an auto-detected server; otherwise the panels say authentication is
+required. The model processes behind Ollama, and the
+children of a llama.cpp router, never show up as engines of their own; a router
+(started with no model) shows as running with nothing reported. The dashboard's
+polling does not keep a server from sleeping under `--sleep-idle-seconds`: it
+reads `/slots` only while requests are running.
+
+Ollama has no metric panels, and unlike SGLang no flag changes that: it exposes
+no server-side metrics at all. The dashboard still shows the engine's status,
+the models it has loaded now (name, parameter size, quantization, size) and its
+GPU, and every metric panel bound to it says "not reported". Detection needs no
+configuration: a host process running `ollama serve` or a container from the
+`ollama/ollama` image is found and confirmed as Ollama by its own API
+(`/api/version` and `/api/ps`), on port 11434 or where `OLLAMA_HOST` binds it
+when the dashboard can read the server's environment. A native Ollama usually
+runs as its own user, so its environment is unreadable; if it listens anywhere
+but the default, pass `--engine ollama --engine-url http://<host>:<port>`.
+
+For auth-gated deployments — vLLM started with `--api-key`, a llama.cpp server
+with `--api-key`, or [`strata serve --engine strata --api-key`](#engine-api-keys)
+— pass `--engine-api-key` (index-paired with `--engine-url`) for a specific
+endpoint, or set `SPARK_DASHBOARD_PROVIDER_API_KEY` as a fallback for endpoints
+nothing else covers. Keys are matched by endpoint URL, so a mixed host (one
+gated engine, two open ones, each reading a different token) works; see
 [Engine API keys](#engine-api-keys) for the order they are tried in, including
-the key a gated engine was started with. Model info is resolved from
-`/v1/models` once and cached — re-resolved only on engine restart or every 10
-minutes — so an auth-gated engine is no longer hit on every poll tick.
+the key a gated engine was started with and saving one from the Settings dialog.
+Model info is resolved from `/v1/models` once and cached — re-resolved only on
+engine restart or every 10 minutes — so an auth-gated engine is no longer hit on
+every poll tick.
 
 ### Dashboard configuration API
 
@@ -725,7 +778,11 @@ real NVML/procfs parsing on Linux, with compile-time stubs on other platforms.
 │       ├── mod.rs              Engine trait, state machine, collector
 │       ├── detector.rs         Process scan + Docker discovery
 │       ├── vllm.rs             vLLM adapter (Prometheus parsing)
-│       ├── llama_cpp.rs        llama.cpp adapter (/metrics + /slots)
+│       ├── sglang.rs           SGLang adapter (Prometheus parsing)
+│       ├── llamacpp.rs         llama.cpp adapter (/metrics + /slots)
+│       ├── ollama.rs           Ollama (status + loaded models, no metrics)
+│       ├── common.rs           Shared adapter plumbing (auth, rates, spec decode)
+│       ├── model_info.rs       Model identity, incl. HF metadata
 │       ├── strata.rs           Strata adapter (JSON /metrics)
 │       ├── infernix.rs         Infernix adapter (Prometheus parsing)
 │       ├── basalt.rs           Basalt adapter (JSON /metrics, no engine totals)

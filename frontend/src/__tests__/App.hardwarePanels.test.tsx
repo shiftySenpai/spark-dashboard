@@ -331,7 +331,7 @@ describe('the hardware panels on a grid page', () => {
 
     const gpu1 = within(following).getByText('GPU 1').parentElement!
     expect(gpu1).toContainElement(within(following).getByText('llama.cpp'))
-    expect(gpu1.querySelector('img')).toHaveAttribute('src', '/icons/llama-cpp.svg')
+    expect(gpu1.querySelector('img')).toHaveAttribute('src', '/icons/llamacpp.svg')
   })
 
   it('wears the engine’s mark on the title row of a pinned panel, like its all-GPUs rows', async () => {

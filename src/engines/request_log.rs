@@ -248,9 +248,14 @@ impl RequestLog {
         match self.engine_type {
             EngineType::LlamaCpp => self.parse_llama_line(line, now_ms),
             EngineType::Vllm => parse_vllm_line(line, now_ms),
-            EngineType::Strata => None,
-            EngineType::Infernix => None,
-            EngineType::Basalt => None,
+            // No log-line grammar for these: Strata, Infernix and Basalt hand
+            // over the same FIFO their HTTP front already serves, and SGLang and
+            // Ollama publish no per-request log line the fork parses.
+            EngineType::Strata
+            | EngineType::Infernix
+            | EngineType::Basalt
+            | EngineType::Sglang
+            | EngineType::Ollama => None,
         }
     }
 

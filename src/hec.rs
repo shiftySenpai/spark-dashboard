@@ -1308,6 +1308,9 @@ mod tests {
                 ..EngineMetrics::default()
             }),
             metrics_disabled: false,
+            metrics_off: None,
+            metrics_error: None,
+            loaded_models: None,
             recent_requests: vec![],
             deployment_mode: crate::engines::DeploymentMode::Native,
             gpu_indexes: vec![],

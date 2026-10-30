@@ -32,6 +32,15 @@ Which inference server software an engine is (vLLM, SGLang, llama.cpp, Ollama).
 Decides how the engine is detected and which metrics it can report.
 _Avoid_: engine kind, runtime, flavor, provider (a provider publishes models)
 
+**Loaded model**:
+A model an engine of an on-demand engine type (Ollama) holds in memory right
+now, as that engine reports it: name, parameter size, quantization, size. The
+engine carries the list of them in place of the single model other engine types
+have; the list may be empty, which is an engine that is running and idle, not
+one that is stopped. Models loading and unloading never change the engine's
+identity.
+_Avoid_: running model, active model, installed model (installed is not loaded)
+
 **Metric group**:
 A set of engine metrics an engine reports together or not at all. The groups
 are cut where the panels cut tiles, so that each is all-or-nothing on every
@@ -50,6 +59,15 @@ A running engine whose engine type can report metrics but whose metrics endpoint
 is disabled by how it was launched. Distinct from a metric group that is not
 reported: the remedy is a launch flag, and the panel names it.
 _Avoid_: metrics disabled, unavailable, unsupported
+
+**Metrics refused**:
+A running engine whose metrics endpoint is enabled but answers 401/403 because
+the dashboard has no key it accepts (`metrics_error: AuthRequired` on the
+metrics contract). Sibling of **metrics off**, with a different remedy: the
+operator supplies the provider API key rather than a launch flag, and the panel
+says authentication is required. Never latches as metrics off, and ends with the
+engine no longer running.
+_Avoid_: metrics locked, unauthorized, auth error
 
 **Provider**:
 The organization that published a model, taken from its HuggingFace-style org
@@ -116,8 +134,10 @@ _Avoid_: current GPU, active engine, global filter
 
 **Page source**:
 The persisted per-page default for what following engine panels show: one engine
-by endpoint, or **all models** — the aggregate. Absent means automatic (the host
-default), which is what every page starts as and what the preset ships with.
+by endpoint, or **all models** — the aggregate. Absent means automatic — the **host
+default**: the first running engine that reports metrics, otherwise the first
+running engine, otherwise the first detected — which is what every page starts
+as and what the preset ships with.
 Chosen from the **page config** control beside "Edit layout" and written the
 moment it is chosen, like a rename — not part of an edit session.
 _Avoid_: page filter, default engine (it may also be the aggregate), page binding
@@ -127,7 +147,11 @@ The combined view across every running engine: throughput and counters sum,
 latencies are request-weighted means (`lib/engineAggregate`). A following panel
 rendering it says so — a combined figure wearing no name would read as one
 engine's. It spans engines, however many models each holds, and combines only
-the engines that report the metric — saying so when that is not all of them.
+the engines that report the metric — saying so when that is not all of them. An
+engine whose metrics are off is left out the same way, and a request-weighted
+latency leaves out an engine that reports no request count. When no running
+engine reports a figure's group the panel says so, never a zero; the history
+charted for all models follows the same rule.
 Per-engine things (logs, engine identity, a pin) never aggregate.
 _Avoid_: global view, all engines (the panel type "All Engines" is the overview
 panel; the page source is about what following panels render)

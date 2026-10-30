@@ -1,5 +1,11 @@
 import type { ReactNode } from 'react'
-import { engineDescription, notReportedMessage } from '@/lib/format'
+import {
+  engineDescription,
+  metricsRefusedMessage,
+  metricsOffMessage,
+  notReportedByAnyMessage,
+  notReportedMessage,
+} from '@/lib/format'
 import type { EnginePanelNoticeState } from './useEnginePanel'
 import type { GpuPanelResolution } from './useGpuPanel'
 
@@ -33,6 +39,21 @@ export function EnginePanelNotice({ resolution }: { resolution: EnginePanelNotic
       return (
         <PanelNotice>{notReportedMessage(resolution.engine, resolution.groups)}</PanelNotice>
       )
+    // The same, for all models: no running engine reports the panel's groups,
+    // so a combined zero would be a figure nobody measured.
+    case 'not-reported-by-any':
+      return <PanelNotice>{notReportedByAnyMessage(resolution.groups)}</PanelNotice>
+    // The engine serves and could report these metrics — it was launched
+    // without the flag that publishes them. "Does not report" would blame
+    // the engine; this names the fix (ADR-0004's distinct wire state).
+    case 'metrics-off':
+      return (
+        <PanelNotice>{metricsOffMessage(resolution.engine, resolution.flag)}</PanelNotice>
+      )
+    // The metrics are on, and the engine refused the dashboard its key — the
+    // fix the Engine panel names for a refused model name, said of the metrics.
+    case 'metrics-refused':
+      return <PanelNotice>{metricsRefusedMessage(resolution.engine)}</PanelNotice>
     case 'starting':
       return <PanelNotice>{engineDescription(resolution.engine)} has no metrics yet.</PanelNotice>
     case 'metrics-disabled':

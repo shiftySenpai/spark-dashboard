@@ -1,7 +1,11 @@
-import { engineDescription, modelMetadataWarning, shortModelName } from '@/lib/format'
-import { engineKey } from '@/lib/identity'
-import { readEngineLabel } from '@/lib/engineLabelStore'
-import { getProviderLogo, type ProviderLogo } from '@/lib/providerLogo'
+import type { GroupCoverage } from '@/lib/engineAggregate'
+import {
+  coverageNote,
+  engineDescription,
+  engineModelLabel,
+  modelMetadataWarning,
+} from '@/lib/format'
+import { engineProviderLogo, type ProviderLogo } from '@/lib/providerLogo'
 import type { AggregateEngineTarget, ResolvedEngineTarget } from './useEnginePanel'
 
 /**
@@ -29,16 +33,23 @@ export interface EngineIdentity {
   /** The engine process, named by provider and endpoint. Null on a
    *  single-engine host. */
   label: string | null
-  /** The model it is serving, without its organization prefix. Null on a
-   *  single-engine host, and where the engine has reported no model. */
+  /** The model it is serving, without its organization prefix — for an engine
+   *  holding several (Ollama), the first and how many more, or "No model
+   *  loaded". Null on a single-engine host, and where a single-model engine
+   *  has reported no model. */
   model: string | null
-  /** The provider of that model. Null on a single-engine host, and for a model
-   *  no shipped provider is recognized from. */
+  /** The provider of that model. Null on a single-engine host, for a model no
+   *  shipped provider is recognized from, and for an engine holding no one
+   *  model. */
   logo: ProviderLogo | null
   /** Why `model` may be wrong: the engine refused to say what it serves, so
    *  the name (if any) is only the launch command line's word for it. Null
    *  when there is nothing to warn about. */
   modelWarning: string | null
+  /** How many engines the combined figures cover — "2 of 3 engines" — when
+   *  that is not every running engine. Null when it is, and for a single
+   *  engine, whose figures are only ever its own. */
+  coverage: string | null
 }
 
 /**
@@ -56,30 +67,30 @@ export interface EngineIdentity {
  * the row is the only place the panel says so.
  */
 export function engineIdentity(
-  resolution: ResolvedEngineTarget | AggregateEngineTarget,
+  resolution: ResolvedEngineTarget | (AggregateEngineTarget & { coverage?: GroupCoverage }),
 ): EngineIdentity {
   if (resolution.status === 'aggregate') {
     return {
+      // Every engine serving, whatever the figures cover: the coverage is its
+      // own part of the row, so neither number has to stand for the other.
       label: `${resolution.running} of ${resolution.total} serving`,
       model: 'All models',
       logo: null,
       modelWarning: null,
+      coverage: resolution.coverage ? coverageNote(resolution.coverage) : null,
     }
   }
 
   if (!resolution.multiEngine) {
-    return { label: null, model: null, logo: null, modelWarning: null }
+    return { label: null, model: null, logo: null, modelWarning: null, coverage: null }
   }
 
-  const { model } = resolution.engine
-  // An operator-set label replaces the (often ugly) model filename. Read
-  // straight from storage: this runs on every panel render (each ~1s
-  // snapshot), so it stays in sync without a subscription.
-  const label = readEngineLabel(engineKey(resolution.engine))
+  const { engine } = resolution
   return {
-    label: engineDescription(resolution.engine),
-    model: label ?? (model?.name ? shortModelName(model.name) : null),
-    logo: getProviderLogo(model?.name),
-    modelWarning: modelMetadataWarning(resolution.engine.model_metadata_error),
+    label: engineDescription(engine),
+    model: engineModelLabel(engine),
+    logo: engineProviderLogo(engine),
+    modelWarning: modelMetadataWarning(engine.model_metadata_error),
+    coverage: null,
   }
 }

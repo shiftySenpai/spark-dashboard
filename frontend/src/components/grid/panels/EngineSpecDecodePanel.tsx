@@ -52,35 +52,43 @@ export function EngineSpecDecodePanel({ panel }: PanelContentProps) {
 
   const { metric } = resolution
   const draftTokens = metric('spec_decode_draft_tokens_total')
+  const drafts = metric('spec_decode_drafts_total')
+  const acceptanceRate = metric('spec_decode_acceptance_rate')
+  const meanAcceptanceLength = metric('spec_decode_mean_acceptance_length')
 
-  // The counter is present whenever speculative decoding is configured, and
-  // sits at zero on an engine that has not drafted anything yet. Gating on a
-  // drafted token keeps the panel from showing an all-dashes section that
-  // looks like a fault.
+  // Speculative decoding is configured when any field speaks for it. vLLM
+  // answers with its lifetime counters, present only with a drafter and at
+  // zero until it drafts. SGLang has no token counters: it answers with its
+  // acceptance gauges once it has verified a draft, and with its draft-round
+  // count — zero until then — whenever it says it runs a drafter. An engine
+  // with none of these fields runs no drafter.
   //
   // The engine is named on a multi-engine host for the same reason its data
   // would be: with two engines on a page, "this engine" does not say which.
-  if (draftTokens === null || draftTokens === 0) {
-    // Under the aggregate the counters are combined, so their absence speaks
-    // for every model at once and "this engine" would name nothing.
+  const configured = [draftTokens, drafts, acceptanceRate, meanAcceptanceLength].some(
+    (value) => value !== null,
+  )
+  if (!configured) {
+    // Under the aggregate the absence speaks for every model at once, so
+    // naming one would be wrong.
     if (resolution.status === 'aggregate') {
-      return (
-        <PanelNotice>
-          {draftTokens === null
-            ? 'No model is using speculative decoding.'
-            : 'No model has drafted a token yet.'}
-        </PanelNotice>
-      )
+      return <PanelNotice>No model is using speculative decoding.</PanelNotice>
     }
-
     const subject = engineLabel(resolution) ?? 'This engine'
-    return (
-      <PanelNotice>
-        {draftTokens === null
-          ? `${subject} is not using speculative decoding.`
-          : `${subject} has drafted no tokens yet.`}
-      </PanelNotice>
-    )
+    return <PanelNotice>{`${subject} is not using speculative decoding.`}</PanelNotice>
+  }
+
+  // Configured, and nothing drafted yet: no drafted volume on either
+  // engine's counter and no acceptance figure. The wait is the truth, so the
+  // panel says "not yet" rather than showing an all-dashes section that looks
+  // like a fault.
+  const drafted = (draftTokens ?? 0) > 0 || (drafts ?? 0) > 0
+  if (!drafted && acceptanceRate === null && meanAcceptanceLength === null) {
+    if (resolution.status === 'aggregate') {
+      return <PanelNotice>No model has drafted a token yet.</PanelNotice>
+    }
+    const subject = engineLabel(resolution) ?? 'This engine'
+    return <PanelNotice>{`${subject} has drafted no tokens yet.`}</PanelNotice>
   }
 
   return (

@@ -8,6 +8,7 @@
  * with short machine-readable codes and owns no operator copy — this module
  * is where those codes become the lines the operator reads.
  */
+import type { HecMetricsMode } from './dashboard/schema'
 
 /** What the exporter is doing right now, as `GET /api/export-status` reports it. */
 export interface ExportStatus {
@@ -55,7 +56,11 @@ export async function fetchExportStatus(): Promise<ExportStatus | null> {
 export interface TestOverride {
   url?: string
   token?: string
+  /** The metrics-mode index. Overridable because the mode decides which of
+   * the two indexes a sample actually lands in. */
   index?: string
+  events_index?: string
+  metrics_mode?: HecMetricsMode
 }
 
 /**

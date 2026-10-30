@@ -629,17 +629,30 @@ Anything else in that config file is ignored.
 ### Splunk HEC export (opt-in)
 
 The dashboard can push its metrics into a Splunk HTTP Event Collector. The
-target — HEC URL, token, metrics index, event index — lives in the shared
-dashboard document (the **Export settings** dialog), so there is nothing on
-the host, in `.env`, or on the CLI.
+target — HEC URL, token, metrics index, event index, and how samples are
+encoded — lives in the shared dashboard document (the **Export settings**
+dialog), so there is nothing on the host, in `.env`, or on the CLI.
 
 - **Off by default.** The exporter only runs when the document carries a
   usable `export.hec` target; a fresh or empty document exports nothing.
-- **Metrics-type index required.** Each snapshot is one JSON event in
-  Splunk's multiple-measurement format — `event: "metric"` with the
-  `metric_name:*` fields under `fields` — so point it at an index with
-  `datatype = metric`. A standard index accepts the events and indexes
-  nothing.
+- **You choose how the samples are sent** (**Metric samples** in the dialog;
+  `export.hec.metrics_mode`). Both are one event per sample, never one per
+  metric:
+  - **Metric events** (default) — Splunk's multiple-measurement format,
+    `event: "metric"` with `metric_name:*` fields under `fields`, into the
+    **Metrics index**, which must be a metrics-type index (`datatype = metric`).
+    Compact, and what the shipped Splunk dashboards query with `mstats`. A
+    standard index accepts these and indexes nothing.
+  - **Plain events** — one JSON event per sample into the **Events index**,
+    with flat field names (`gpu0_utilization_pct`, `engine_vllm_tokens_per_sec`)
+    so an ordinary search finds them: `sourcetype=spark_dashboard | stats
+    avg(gpu0_utilization_pct) by host`. No `mstats`, no `metric_name`, which is
+    what people typing SPL by hand — and LLMs writing it — need. Costs more
+    index storage than metric events; measured on a 3-GPU + 2-engine host at a
+    1 s cadence this is ~180 MB/day either way.
+
+  GPU faults, engine-model records and the startup record are plain events in
+  the Events index in **both** modes.
 - **Drop while down.** Once the endpoint is unreachable, new snapshots are
   dropped immediately — no unbounded memory growth during an outage, and the
   gap in the index is the outage. GPU events are the exception: they are the
@@ -666,9 +679,11 @@ the host, in `.env`, or on the CLI.
   rejected probe is not a success: it does not clear the last error or stamp
   a last-ok time.
 - **Test without saving.** "Test connection" fires a one-off test event at
-  the dialog's current URL/token/index. A field left blank falls back to the
-  stored value, and the masked token placeholder never leaves the browser —
-  the server keeps the stored token instead.
+  the dialog's current URL/token/indexes/mode — in the format and into the
+  index the unsaved choice implies, since that pair is what is being proved. A
+  field left blank falls back to the stored value, and the masked token
+  placeholder never leaves the browser — the server keeps the stored token
+  instead.
 
 ```
 curl -s localhost:3000/api/export-status              # exporter state
@@ -678,7 +693,10 @@ curl -s -X POST localhost:3000/api/export/test \
 
 The Splunk side — minting a HEC token, the metrics index, and the
 reverse-proxy topology for reaching HEC from outside the LAN — is covered in
-[docs/splunk-hec-setup.md](docs/splunk-hec-setup.md).
+[docs/splunk-hec-setup.md](docs/splunk-hec-setup.md). `Splunk-App/` ships two
+Dashboard Studio definitions over this data: **Spark Dashboard** (metric
+events, `mstats`) and **Spark Dashboard (Events)** (plain events, `stats`),
+generated from one definition by `Splunk-App/tools/to-events-mode.js`.
 
 ## Development
 

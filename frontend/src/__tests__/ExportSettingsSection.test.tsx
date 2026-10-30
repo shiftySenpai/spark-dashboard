@@ -13,6 +13,7 @@ const documentWithExport: DashboardDocument = {
     token: '…-abc',
     index: 'metrics',
     events_index: 'main',
+    metrics_mode: 'metrics',
   },
 }
 
@@ -147,6 +148,54 @@ describe('ExportSettingsSection', () => {
     const next = save.mock.calls[0][0] as DashboardDocument
     expect(next.export).toBeUndefined()
     expect(next.pages).toEqual(documentWithExport.pages)
+  })
+
+  it('saves the mode the operator chose', async () => {
+    serveExport(exportingStatus)
+    const { save } = renderDialog()
+    const user = userEvent.setup()
+
+    await user.selectOptions(screen.getByLabelText(/Metric samples/i), 'events')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    const next = save.mock.calls[0][0] as DashboardDocument
+    expect(next.export?.metrics_mode).toBe('events')
+    // Both index fields survive the switch — the mode decides which one the
+    // samples use, it does not delete the other choice.
+    expect(next.export?.index).toBe('metrics')
+    expect(next.export?.events_index).toBe('main')
+  })
+
+  it('explains which index the samples land in for the chosen mode', async () => {
+    serveExport(exportingStatus)
+    renderDialog()
+    const user = userEvent.setup()
+
+    expect(screen.getByText(/mstats, not stats/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Unused while samples are plain events/)).not.toBeInTheDocument()
+
+    await user.selectOptions(screen.getByLabelText(/Metric samples/i), 'events')
+    expect(screen.getByText(/plain stats command/i)).toBeInTheDocument()
+    expect(screen.getByText(/Unused while samples are plain events/)).toBeInTheDocument()
+  })
+
+  it('tests the unsaved mode against the index that mode picks', async () => {
+    const fetchMock = serveExport(exportingStatus)
+    renderDialog()
+    const user = userEvent.setup()
+
+    await user.clear(screen.getByLabelText(/Events index/i))
+    await user.type(screen.getByLabelText(/Events index/i), 'ai-perf')
+    await user.selectOptions(screen.getByLabelText(/Metric samples/i), 'events')
+    await user.click(screen.getByRole('button', { name: 'Test connection' }))
+
+    await waitFor(() => {
+      const testCall = fetchMock.mock.calls.find(([url]) => String(url).includes('/api/export/test'))
+      const sentBody = JSON.parse(String(testCall?.[1]?.body))
+      expect(sentBody.metrics_mode).toBe('events')
+      expect(sentBody.events_index).toBe('ai-perf')
+    })
   })
 
   it('maps test outcomes to their operator copy', async () => {

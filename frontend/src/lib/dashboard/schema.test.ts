@@ -37,7 +37,7 @@ describe('DASHBOARD_SCHEMA_VERSION', () => {
     // document rather than saving a lossy copy of it. Pinned as a literal so a
     // bump is a deliberate edit — `migrations.test.ts` fails if no step reaches
     // it, and this fails if it moves without anyone deciding to.
-    expect(DASHBOARD_SCHEMA_VERSION).toBe(3)
+    expect(DASHBOARD_SCHEMA_VERSION).toBe(4)
   })
 })
 
@@ -395,21 +395,44 @@ describe('the export.hec section', () => {
       token: '…-abc',
       index: 'metrics',
       events_index: 'main',
+      metrics_mode: 'metrics',
     })
   })
 
-  it('fills the index defaults when the section omits them', () => {
+  it('fills the index and mode defaults when the section omits them', () => {
     const document = parseDashboardDocument({
       ...rawDocument(),
       export: { hec: { url: 'https://splunk.example.com', token: 't' } },
     })
 
+    // A section written before the toggle existed keeps sending metric events.
+    // Defaulting to `events` here would move an upgrading operator's data.
     expect(document?.export).toEqual({
       url: 'https://splunk.example.com',
       token: 't',
       index: 'metrics',
       events_index: 'main',
+      metrics_mode: 'metrics',
     })
+  })
+
+  it('keeps an explicitly chosen plain-event mode', () => {
+    const document = parseDashboardDocument({
+      ...rawDocument(),
+      export: { hec: { url: 'https://splunk.example.com', token: 't', metrics_mode: 'events' } },
+    })
+    expect(document?.export?.metrics_mode).toBe('events')
+
+    const written = JSON.parse(serializeDashboardDocument(document!))
+    expect(written.export.hec.metrics_mode).toBe('events')
+
+    // A value neither stack means falls back rather than being stored, so the
+    // dialog shows the mode the server will actually use.
+    const nonsense = parseDashboardDocument({
+      ...rawDocument(),
+      export: { hec: { url: 'https://splunk.example.com', token: 't', metrics_mode: 'both' } },
+    })
+    expect(nonsense?.export?.metrics_mode).toBe('metrics')
   })
 
   it('leaves the section absent on legacy documents, which is the disabled state', () => {
@@ -431,7 +454,13 @@ describe('the export.hec section', () => {
     expect(withSection).not.toBeNull()
     const written = JSON.parse(serializeDashboardDocument(withSection!))
     expect(written.export).toEqual({
-      hec: { url: 'https://splunk.example.com', token: 'fresh-token', index: 'm2', events_index: 'ev2' },
+      hec: {
+        url: 'https://splunk.example.com',
+        token: 'fresh-token',
+        index: 'm2',
+        events_index: 'ev2',
+        metrics_mode: 'metrics',
+      },
     })
 
     const without = parseDashboardDocument(rawDocument())

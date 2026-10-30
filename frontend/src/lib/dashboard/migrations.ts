@@ -64,13 +64,25 @@ const addEngineKeys: DashboardMigration = {
 }
 
 /**
+ * v3 → v4: `export.hec.metrics_mode` arrived, the choice between metric
+ * events and plain events. Additive — an absent mode means `metrics`, which is
+ * what every v3 document sent — so nothing is rewritten; the runner stamps the
+ * version. (The mode itself lives in the host-wide HEC file; the document only
+ * carries the projection the settings dialog reads.)
+ */
+const addHecMetricsMode: DashboardMigration = {
+  from: 3,
+  migrate: (document) => ({ ...document }),
+}
+
+/**
  * The real path, targeting the current version.
  *
  * Adding a migration means appending it here, bumping
  * `DASHBOARD_SCHEMA_VERSION`, and adding a fixture to `migrations.test.ts`.
  */
 export const DASHBOARD_MIGRATION_PATH: MigrationPath = {
-  migrations: [addPageSource, addEngineKeys],
+  migrations: [addPageSource, addEngineKeys, addHecMetricsMode],
   target: DASHBOARD_SCHEMA_VERSION,
 }
 

@@ -12,6 +12,7 @@ import {
   DASHBOARD_DEFAULTS,
   HEC_TOKEN_MASK_PREFIX,
   type DashboardDocument,
+  type HecMetricsMode,
 } from '@/lib/dashboard/schema'
 import type { SaveOutcome } from '@/lib/dashboard/client'
 import { Button } from '@/components/ui/button'
@@ -58,6 +59,9 @@ export function ExportSettingsSection({
   const [eventsIndex, setEventsIndex] = useState<string>(
     document?.export?.events_index ?? DASHBOARD_DEFAULTS.hecEventsIndex,
   )
+  const [metricsMode, setMetricsMode] = useState<HecMetricsMode>(
+    document?.export?.metrics_mode ?? DASHBOARD_DEFAULTS.hecMetricsMode,
+  )
 
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<TestResult | null>(null)
@@ -75,6 +79,7 @@ export function ExportSettingsSection({
     setToken(document?.export?.token ?? '')
     setIndex(document?.export?.index ?? DASHBOARD_DEFAULTS.hecIndex)
     setEventsIndex(document?.export?.events_index ?? DASHBOARD_DEFAULTS.hecEventsIndex)
+    setMetricsMode(document?.export?.metrics_mode ?? DASHBOARD_DEFAULTS.hecMetricsMode)
     setTestResult(null)
     setSaveState('idle')
   }, [open, document])
@@ -103,6 +108,7 @@ export function ExportSettingsSection({
         token: maskedToken ? '' : token,
         index: index.trim() || DASHBOARD_DEFAULTS.hecIndex,
         events_index: eventsIndex.trim() || DASHBOARD_DEFAULTS.hecEventsIndex,
+        metrics_mode: metricsMode,
       },
     })
     setSaveState(outcome === 'saved' ? 'saved' : 'failed')
@@ -122,10 +128,15 @@ export function ExportSettingsSection({
     setTesting(true)
     // Test the dialog's current fields, not the last-saved document — an
     // operator must be able to try a URL/token/index before committing it.
+    // Which index the sample lands in depends on the mode, so the unsaved mode
+    // choice has to travel with both index fields — otherwise Test proves a
+    // pair the operator is not about to save.
     const result = await testExportConnection({
       url: url.trim(),
       token,
       index: index.trim(),
+      events_index: eventsIndex.trim(),
+      metrics_mode: metricsMode,
     })
     setTestResult(result)
     setTesting(false)
@@ -169,6 +180,26 @@ export function ExportSettingsSection({
             </span>
           )}
         </label>
+        <label className="grid gap-1 text-xs text-zinc-400">
+          Metric samples
+          <select
+            className={FIELD_CLASS}
+            value={metricsMode}
+            onChange={(e) => setMetricsMode(e.target.value as HecMetricsMode)}
+          >
+            <option value="metrics">
+              Metric events → Metrics index (mstats / Monitoring Console)
+            </option>
+            <option value="events">
+              Plain events → Events index (stats, easy manual and AI search)
+            </option>
+          </select>
+          <span className="text-[11px] text-zinc-500">
+            {metricsMode === 'metrics'
+              ? 'One multi-metric event per sample: compact, and the format the shipped Splunk dashboard queries with mstats. Searching it needs mstats, not stats.'
+              : 'One JSON event per sample with flat fields (gpu0_utilization_pct), searchable with a plain stats command. Costs more index storage than metric events, and the shipped mstats dashboard will not read it.'}
+          </span>
+        </label>
         <div className="grid grid-cols-2 gap-3">
           <label className="grid gap-1 text-xs text-zinc-400">
             Metrics index
@@ -178,6 +209,11 @@ export function ExportSettingsSection({
               onChange={(e) => setIndex(e.target.value)}
               spellCheck={false}
             />
+            {metricsMode === 'events' && (
+              <span className="text-[11px] text-zinc-500">
+                Unused while samples are plain events; kept for when you switch back.
+              </span>
+            )}
           </label>
           <label className="grid gap-1 text-xs text-zinc-400">
             Events index
@@ -222,10 +258,14 @@ export function ExportSettingsSection({
         <summary className="cursor-pointer text-zinc-400">Splunk-side prerequisites</summary>
         <ol className="mt-1 list-decimal space-y-0.5 pl-4">
           <li>Splunk ≥ 8.0 (on-prem or Cloud).</li>
-          <li>The metrics index is a metrics-type index.</li>
           <li>
-            A dedicated HEC token whose <code>indexes</code> allowlist includes the
-            configured index.
+            Metric events: the metrics index is a metrics-type index. Plain
+            events: any ordinary event index will do.
+          </li>
+          <li>
+            A dedicated HEC token whose <code>indexes</code> allowlist includes
+            every index named above — the samples go to the metrics index in
+            metric mode and to the events index in plain-event mode.
           </li>
         </ol>
       </details>

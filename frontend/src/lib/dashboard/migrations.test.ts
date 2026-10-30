@@ -119,10 +119,55 @@ const MIGRATION_FIXTURES: MigrationFixture[] = [
         token: '…-abc',
         index: 'metrics',
         events_index: 'main',
+        // The mode arrived in v4; a v2 document had only one format to mean.
+        metrics_mode: 'metrics',
       })
       // Nothing to invent: v2 had no engine keys, so a migrated document is
       // exactly what the CLI-only deployment still is.
       expect(document.engines).toBeUndefined()
+    },
+  },
+  {
+    name: 'a v3 document, from before the metric-mode toggle',
+    // As the v3 build wrote it: both index fields, no `metrics_mode`. The
+    // operator's samples were metric events, and must stay metric events.
+    stored: {
+      version: 3,
+      pages: [
+        {
+          id: 'overview',
+          name: 'Overview',
+          source: { kind: 'all' },
+          panels: [
+            {
+              id: 'gputemp',
+              type: 'gpu-temperature',
+              geometry: { x: 0, y: 0, w: 3, h: 3 },
+              binding: { kind: 'follow' },
+              window: '5m',
+            },
+          ],
+        },
+      ],
+      export: {
+        hec: {
+          url: 'https://splunk.example.com:8088/services/collector',
+          token: '…-abc',
+          index: 'ai-perf',
+          events_index: 'main',
+        },
+      },
+    },
+    from: 3,
+    expect: (document) => {
+      expect(document.version).toBe(DASHBOARD_SCHEMA_VERSION)
+      expect(document.export).toEqual({
+        url: 'https://splunk.example.com:8088/services/collector',
+        token: '…-abc',
+        index: 'ai-perf',
+        events_index: 'main',
+        metrics_mode: 'metrics',
+      })
     },
   },
 ]

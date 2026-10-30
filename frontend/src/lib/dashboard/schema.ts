@@ -41,10 +41,11 @@ import { TIME_WINDOW_SECONDS, type TimeWindow } from '@/types/events'
  * - v3 added the optional `engines` section: API keys the operator stored for
  *   engine front ends that serve `/metrics` behind a bearer token.
  */
-export const DASHBOARD_SCHEMA_VERSION = 3
+export const DASHBOARD_SCHEMA_VERSION = 4
 
 /** Defaults the exporter uses when the operator has not chosen an index. */
 export const DASHBOARD_DEFAULTS = {
+  hecMetricsMode: 'metrics' as HecMetricsMode,
   hecIndex: 'metrics',
   hecEventsIndex: 'main',
 } as const
@@ -103,7 +104,19 @@ export interface HecExportConfig {
   index: string
   /** Conventional index GPU events land in. Default `main`. */
   events_index: string
+  /**
+   * How the per-tick samples are encoded, and so which index they land in:
+   * `metrics` puts Splunk metric fields in the metrics index, `events` puts
+   * one plain JSON event per sample in `events_index`. Default `metrics`.
+   */
+  metrics_mode: HecMetricsMode
 }
+
+/**
+ * The two HEC sample formats: Splunk's multi-metric format (`mstats` only), or
+ * plain events that search like ordinary log data.
+ */
+export type HecMetricsMode = 'metrics' | 'events'
 
 /** The mask the server applies to stored tokens on read. */
 export const HEC_TOKEN_MASK_PREFIX = '…'
@@ -219,6 +232,7 @@ export function serializeDashboardDocument(document: DashboardDocument): string 
               token: secretForSave(document.export.token),
               index: document.export.index,
               events_index: document.export.events_index,
+              metrics_mode: document.export.metrics_mode,
             },
           },
         }),
@@ -265,6 +279,9 @@ function readHecExport(raw: unknown): HecExportConfig | undefined {
     token: typeof hec.token === 'string' ? hec.token : '',
     index: typeof hec.index === 'string' && hec.index.length > 0 ? hec.index : 'metrics',
     events_index: typeof hec.events_index === 'string' && hec.events_index.length > 0 ? hec.events_index : 'main',
+    // Anything but the literal 'events' is today's format, so a document
+    // written before the toggle keeps the operator's existing index.
+    metrics_mode: hec.metrics_mode === 'events' ? 'events' : 'metrics',
   }
 }
 

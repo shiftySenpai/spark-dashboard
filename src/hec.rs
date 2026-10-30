@@ -28,6 +28,11 @@
 //!   filter by the build a host is running. It rides the buffered-events path,
 //!   so it lands on the first successful contact and is never repeated.
 
+//! - The per-tick samples are sent in one of two wire formats, chosen by the
+//!   operator (`export.hec.metrics_mode`): Splunk's multi-metric format into a
+//!   metrics-type index (default), or one plain JSON event per sample into the
+//!   conventional events index. GPU, model and startup events are plain events
+//!   either way.
 //! - 403 (bad token) and 400 code 7 (index not allowed) count as *reachable* —
 //!   the network is up; the configuration problem is surfaced through the
 //!   status instead of masquerading as an outage.
@@ -87,6 +92,24 @@ fn now_ms() -> u64 {
 // Configuration
 // ---------------------------------------------------------------------------
 
+/// How the per-tick metric samples are encoded on the wire. Chosen by the
+/// operator; GPU, model and startup events are plain events in both modes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MetricMode {
+    /// Splunk's multi-metric format (`event: "metric"` plus `metric_name:*`
+    /// under `fields`) for a metrics-type index. Compact and tsidx-compressed,
+    /// but only `mstats`/`mclock` queries read it — which is what operators
+    /// (and LLMs writing SPL) get wrong.
+    #[default]
+    Metrics,
+    /// One plain JSON event per sample with flat underscore field names
+    /// (`gpu0_utilization_pct`) into the conventional events index. Costs more
+    /// index storage than the metrics format, and searches like ordinary
+    /// events: `stats avg(gpu0_utilization_pct) by host`.
+    Events,
+}
+
 /// The `export.hec` section of the dashboard document. Presence of the
 /// section means export is enabled; there is no `enabled` boolean.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -97,6 +120,10 @@ pub struct HecTarget {
     pub index: String,
     #[serde(default = "default_events_index")]
     pub events_index: String,
+    /// Absent in a config written before the toggle existed, which is today's
+    /// behaviour — so an upgrade never silently moves an operator's data.
+    #[serde(default)]
+    pub metrics_mode: MetricMode,
 }
 
 impl HecTarget {
@@ -105,6 +132,16 @@ impl HecTarget {
     /// status surface can tell the operator what is wrong.
     pub fn usable(&self) -> bool {
         self.url.starts_with("https://") || self.url.starts_with("http://")
+    }
+
+    /// The index the per-tick samples land in: the metrics-type `index` when
+    /// they are metrics, the conventional `events_index` when they are plain
+    /// events. The routing rule lives here so no call site can guess.
+    pub fn sample_index(&self) -> &str {
+        match self.metrics_mode {
+            MetricMode::Metrics => &self.index,
+            MetricMode::Events => &self.events_index,
+        }
     }
 }
 
@@ -153,6 +190,8 @@ pub struct TestOverride {
     pub url: Option<String>,
     pub token: Option<String>,
     pub index: Option<String>,
+    pub events_index: Option<String>,
+    pub metrics_mode: Option<MetricMode>,
 }
 
 /// Merges a test override over the stored target. `None` when there is
@@ -176,14 +215,23 @@ pub fn resolve_test_target(
         .filter(|i| !i.trim().is_empty())
         .or_else(|| stored.map(|t| t.index.clone()))
         .unwrap_or_else(default_index);
-    let events_index = stored
-        .map(|t| t.events_index.clone())
+    let events_index = override_
+        .events_index
+        .filter(|i| !i.trim().is_empty())
+        .or_else(|| stored.map(|t| t.events_index.clone()))
         .unwrap_or_else(default_events_index);
+    // Both index fields are overridable because *which one the samples go to*
+    // depends on the mode, and the mode is part of the unsaved edit.
+    let metrics_mode = override_
+        .metrics_mode
+        .or_else(|| stored.map(|t| t.metrics_mode))
+        .unwrap_or_default();
     Some(HecTarget {
         url,
         token,
         index,
         events_index,
+        metrics_mode,
     })
 }
 
@@ -256,6 +304,8 @@ pub fn project_hec_into_document(document: &[u8], target: &HecTarget) -> Option<
             "token": mask_token(&target.token),
             "index": target.index,
             "events_index": target.events_index,
+            "metrics_mode": serde_json::to_value(target.metrics_mode)
+                .expect("metric mode serializes"),
         }
     });
     serde_json::to_vec(&value).ok()
@@ -332,10 +382,25 @@ pub type SharedHecConfig = Arc<RwLock<Option<HecTarget>>>;
 // Event building (pure)
 // ---------------------------------------------------------------------------
 
-/// The one HEC metrics event for a snapshot: `metric_name:*` fields in the
-/// Splunk Metrics data model (Splunk ≥ 8.0), identity carried in the metric
-/// name because a single event cannot carry per-metric `instance` values.
-pub fn build_metric_event(snapshot: &MetricsSnapshot, host: &str, index: &str) -> Value {
+/// `metric_name:gpu0.utilization_pct` → `gpu0_utilization_pct`. The dot-free
+/// flat name is the point: a dotted field name has to be quoted in SPL, which
+/// is exactly the friction the events mode exists to remove.
+fn event_field_name(metric_key: &str) -> String {
+    metric_key
+        .strip_prefix("metric_name:")
+        .unwrap_or(metric_key)
+        .replace('.', "_")
+}
+
+/// The one HEC event for a snapshot, in the target's [`MetricMode`]. Identity
+/// is carried in the name (`gpu0.` / `gpu0_` / `engine.vllm.`) because a single
+/// multi-metric event cannot carry per-metric `instance` values.
+pub fn build_metric_event(
+    snapshot: &MetricsSnapshot,
+    host: &str,
+    index: &str,
+    mode: MetricMode,
+) -> Value {
     let mut fields: Map<String, Value> = Map::new();
 
     for gpu in &snapshot.gpus {
@@ -552,7 +617,7 @@ pub fn build_metric_event(snapshot: &MetricsSnapshot, host: &str, index: &str) -
         );
     }
 
-    json!({
+    let mut event = json!({
         // `_time` from the host clock (the snapshot's own timestamp), never
         // HEC receive time — a delayed flush must not land at "now".
         "time": snapshot.timestamp_ms / 1000,
@@ -560,13 +625,29 @@ pub fn build_metric_event(snapshot: &MetricsSnapshot, host: &str, index: &str) -
         "source": SOURCE,
         "sourcetype": METRICS_SOURCTYPE,
         "index": index,
+    });
+    let body = event.as_object_mut().expect("json! object");
+    match mode {
         // Splunk's multiple-measurement metrics format: "event" must be the
         // literal string "metric" and the metric_name:* fields go under
         // "fields", not "event" — a metrics-type index silently fails to
         // index anything sent without this marker.
-        "event": "metric",
-        "fields": fields,
-    })
+        MetricMode::Metrics => {
+            body.insert("event".to_string(), Value::String("metric".to_string()));
+            body.insert("fields".to_string(), Value::Object(fields));
+        }
+        // A plain event: the values *are* the event, so the JSON event breaker
+        // indexes each flat name. No `fields` key — HEC would take it as a
+        // second set of indexed fields for a non-metric event.
+        MetricMode::Events => {
+            let renamed = fields
+                .into_iter()
+                .map(|(key, value)| (event_field_name(&key), value))
+                .collect::<Map<String, Value>>();
+            body.insert("event".to_string(), Value::Object(renamed));
+        }
+    }
+    event
 }
 
 /// `metric_name:engine.<type>.` prefix for engine metrics, e.g.
@@ -669,17 +750,34 @@ fn model_signature(engine: &EngineSnapshot) -> String {
     )
 }
 
-/// The connectivity test event the settings dialog's Test button ingests.
-pub fn build_test_event(host: &str, index: &str, now_ms: u64) -> Value {
-    json!({
+/// The connectivity test event the settings dialog's Test button ingests. It
+/// rides the same mode as the samples, because that is the pair (format +
+/// index) the Test button is proving.
+pub fn build_test_event(host: &str, index: &str, mode: MetricMode, now_ms: u64) -> Value {
+    let mut event = json!({
         "time": now_ms / 1000,
         "host": host,
         "source": SOURCE,
         "sourcetype": METRICS_SOURCTYPE,
         "index": index,
-        "event": "metric",
-        "fields": { "metric_name:spark_dashboard.connectivity.test": 1 },
-    })
+    });
+    let body = event.as_object_mut().expect("json! object");
+    match mode {
+        MetricMode::Metrics => {
+            body.insert("event".to_string(), Value::String("metric".to_string()));
+            body.insert(
+                "fields".to_string(),
+                json!({ "metric_name:spark_dashboard.connectivity.test": 1 }),
+            );
+        }
+        MetricMode::Events => {
+            body.insert(
+                "event".to_string(),
+                json!({ "spark_dashboard_connectivity_test": 1 }),
+            );
+        }
+    }
+    event
 }
 
 /// The once-per-process record of which build connected to this endpoint, so a
@@ -1092,7 +1190,12 @@ pub async fn run_exporter(
             }
 
             let mut batch: Vec<Value> = exporter.backlog.drain(..).collect();
-            batch.push(build_metric_event(&snapshot, &host, &target.index));
+            batch.push(build_metric_event(
+                &snapshot,
+                &host,
+                target.sample_index(),
+                target.metrics_mode,
+            ));
 
             match post_events(&client, &target, &batch).await {
                 SendOutcome::Ok => {
@@ -1136,7 +1239,8 @@ pub async fn run_exporter(
             // the endpoint is alive.
             let target = config.read().await.clone().filter(|t| t.usable());
             if let Some(target) = target {
-                let heartbeat = build_test_event(&host, &target.index, now_ms());
+                let heartbeat =
+                    build_test_event(&host, target.sample_index(), target.metrics_mode, now_ms());
                 match post_events(&client, &target, &[heartbeat]).await {
                     SendOutcome::Unreachable => {
                         // While Down this is the expected repeat failure;
@@ -1325,6 +1429,7 @@ mod tests {
             token: "secret-token".into(),
             index: "metrics".into(),
             events_index: "main".into(),
+            metrics_mode: MetricMode::Metrics,
         }
     }
 
@@ -1348,6 +1453,45 @@ mod tests {
         assert_eq!(target.token, "t-123");
         assert_eq!(target.index, "metrics");
         assert_eq!(target.events_index, "main");
+        // A section written before the toggle existed must keep the old wire
+        // format; an upgrade must never move data out from under a dashboard.
+        assert_eq!(target.metrics_mode, MetricMode::Metrics);
+    }
+
+    #[test]
+    fn the_export_section_parses_an_explicit_events_mode() {
+        let document = b"{\"export\":{\"hec\":{\"url\":\"https://x\",\"token\":\"t\",\"metrics_mode\":\"events\"}}}";
+        assert_eq!(
+            hec_target_from_document(document).unwrap().metrics_mode,
+            MetricMode::Events
+        );
+        // A value neither stack can mean is "not configured", not a silent
+        // fallback: the operator sees "misconfigured" instead of shipping
+        // samples in a format they did not ask for.
+        assert!(hec_target_from_document(
+            b"{\"export\":{\"hec\":{\"url\":\"https://x\",\"token\":\"t\",\"metrics_mode\":\"both\"}}}"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn a_shared_hec_file_written_before_the_toggle_keeps_metrics_mode() {
+        // The upgrade path in one assertion: the host-wide file has no
+        // `metrics_mode` key, and still loads as today's behaviour.
+        let legacy = b"{\"url\":\"https://x\",\"token\":\"t\",\"index\":\"metrics\",\"events_index\":\"main\"}";
+        let target: HecTarget = serde_json::from_slice(legacy).unwrap();
+        assert_eq!(target.metrics_mode, MetricMode::Metrics);
+        assert_eq!(target.sample_index(), "metrics");
+    }
+
+    #[test]
+    fn events_mode_sends_samples_to_the_events_index_and_metrics_to_theirs() {
+        let mut events = target();
+        assert_eq!(events.sample_index(), "metrics");
+        events.metrics_mode = MetricMode::Events;
+        assert_eq!(events.sample_index(), "main");
+        // The events index is unchanged for GPU/model events either way.
+        assert_eq!(events.events_index, "main");
     }
 
     #[test]
@@ -1425,6 +1569,7 @@ mod tests {
         assert_eq!(value["export"]["hec"]["token"], "\u{2026}oken");
         assert_eq!(value["export"]["hec"]["index"], "metrics");
         assert_eq!(value["export"]["hec"]["events_index"], "main");
+        assert_eq!(value["export"]["hec"]["metrics_mode"], "metrics");
         assert_eq!(value["version"], 1, "layout is preserved");
     }
 
@@ -1486,13 +1631,30 @@ mod tests {
             url: Some("https://new-host:8088/services/collector".into()),
             token: Some("fresh-token".into()),
             index: Some("new-index".into()),
+            ..TestOverride::default()
         };
         let resolved = resolve_test_target(override_, Some(&stored)).unwrap();
         assert_eq!(resolved.url, "https://new-host:8088/services/collector");
         assert_eq!(resolved.token, "fresh-token");
         assert_eq!(resolved.index, "new-index");
-        // events_index has no dialog field to override; it always tracks storage.
         assert_eq!(resolved.events_index, stored.events_index);
+        assert_eq!(resolved.metrics_mode, stored.metrics_mode);
+    }
+
+    #[test]
+    fn resolve_test_target_tests_the_unsaved_mode_and_the_index_it_picks() {
+        // The dialog can hold an unsaved "events" choice; testing must POST the
+        // events-format sample to the typed events index, not the stored
+        // metrics target, or the Test button proves the wrong pair.
+        let stored = target();
+        let override_ = TestOverride {
+            metrics_mode: Some(MetricMode::Events),
+            events_index: Some("ai-perf".into()),
+            ..TestOverride::default()
+        };
+        let resolved = resolve_test_target(override_, Some(&stored)).unwrap();
+        assert_eq!(resolved.metrics_mode, MetricMode::Events);
+        assert_eq!(resolved.sample_index(), "ai-perf");
     }
 
     #[test]
@@ -1502,6 +1664,7 @@ mod tests {
             url: Some("https://new-host:8088/services/collector".into()),
             token: Some("…oken".into()),
             index: None,
+            ..TestOverride::default()
         };
         assert_eq!(
             resolve_test_target(masked, Some(&stored)).unwrap().token,
@@ -1512,6 +1675,7 @@ mod tests {
             url: Some("https://new-host:8088/services/collector".into()),
             token: Some(String::new()),
             index: None,
+            ..TestOverride::default()
         };
         assert_eq!(
             resolve_test_target(empty, Some(&stored)).unwrap().token,
@@ -1530,6 +1694,7 @@ mod tests {
             url: Some("https://fresh:8088/services/collector".into()),
             token: Some("t".into()),
             index: None,
+            ..TestOverride::default()
         };
         let resolved = resolve_test_target(override_, None).unwrap();
         assert_eq!(resolved.url, "https://fresh:8088/services/collector");
@@ -1551,7 +1716,7 @@ mod tests {
             ];
         });
 
-        let event = build_metric_event(&snap, "dgx-01", "metrics");
+        let event = build_metric_event(&snap, "dgx-01", "metrics", MetricMode::Metrics);
         let inner = &event["fields"];
 
         assert_eq!(event["time"], 1_723_800_000);
@@ -1578,6 +1743,79 @@ mod tests {
     }
 
     #[test]
+    fn events_mode_sends_one_plain_event_per_snapshot_with_flat_names() {
+        let snap = snapshot(|s| {
+            s.gpus = vec![empty_gpu(0)];
+        });
+
+        let event = build_metric_event(&snap, "dgx-01", "main", MetricMode::Events);
+        let inner = &event["event"];
+
+        // The marker is what makes a metrics index index a metric; without it
+        // the same event is an ordinary event. Its absence is the whole mode.
+        assert_ne!(event["event"], json!("metric"));
+        assert!(event.get("fields").is_none(), "no fields key for events");
+        assert_eq!(event["index"], "main");
+        // Same envelope, so a search can key on the sourcetype in either mode.
+        assert_eq!(event["sourcetype"], "spark_dashboard");
+        assert_eq!(inner["gpu0_utilization_pct"], 87.0);
+        assert_eq!(inner["cpu_utilization_pct"], 12.5);
+        assert_eq!(inner["memory_used_bytes"], 4.0);
+        // No dotted names: those need quoting in SPL, which is the friction
+        // this mode exists to remove.
+        assert!(inner
+            .as_object()
+            .unwrap()
+            .keys()
+            .all(|key| !key.contains('.') && !key.starts_with("metric_name:")));
+    }
+
+    #[test]
+    fn events_mode_keeps_engine_identity_in_the_flat_name() {
+        let snap = snapshot(|s| {
+            s.engines = vec![EngineSnapshot {
+                metric_groups: crate::engines::MetricGroup::all(),
+                metrics: Some(EngineMetrics {
+                    tokens_per_sec: Some(120.0),
+                    ..EngineMetrics::default()
+                }),
+                ..engine_with(Some(4), Some(0))
+            }];
+        });
+        let inner = &build_metric_event(&snap, "h", "main", MetricMode::Events)["event"];
+        assert_eq!(inner["engine_vllm_tokens_per_sec"], 120.0);
+    }
+
+    #[test]
+    fn event_field_name_flattens_the_metric_name() {
+        assert_eq!(
+            event_field_name("metric_name:gpu0.utilization_pct"),
+            "gpu0_utilization_pct"
+        );
+        assert_eq!(
+            event_field_name("metric_name:engine.vllm.req_running"),
+            "engine_vllm_req_running"
+        );
+        // Already-flat keys (none today) pass through untouched.
+        assert_eq!(event_field_name("already_flat"), "already_flat");
+    }
+
+    #[test]
+    fn the_connectivity_heartbeat_matches_the_mode() {
+        let metric = build_test_event("h", "metrics", MetricMode::Metrics, 1_723_800_000_000);
+        assert_eq!(metric["event"], "metric");
+        assert_eq!(
+            metric["fields"]["metric_name:spark_dashboard.connectivity.test"],
+            1
+        );
+
+        let plain = build_test_event("h", "main", MetricMode::Events, 1_723_800_000_000);
+        assert_eq!(plain["event"]["spark_dashboard_connectivity_test"], 1);
+        assert!(plain.get("fields").is_none());
+        assert_eq!(plain["index"], "main");
+    }
+
+    #[test]
     fn engine_metrics_use_the_engine_type_prefix() {
         let snap = snapshot(|s| {
             s.engines = vec![EngineSnapshot {
@@ -1594,7 +1832,7 @@ mod tests {
             }];
         });
 
-        let event = build_metric_event(&snap, "dgx-01", "metrics");
+        let event = build_metric_event(&snap, "dgx-01", "metrics", MetricMode::Metrics);
         let inner = &event["fields"];
         assert_eq!(inner["metric_name:engine.vllm.req_running"], 4.0);
         assert_eq!(inner["metric_name:engine.vllm.req_waiting"], 0.0);
@@ -1628,7 +1866,7 @@ mod tests {
             }];
         });
 
-        let event = build_metric_event(&snap, "dgx-01", "metrics");
+        let event = build_metric_event(&snap, "dgx-01", "metrics", MetricMode::Metrics);
         let inner = &event["fields"];
         assert_eq!(inner["metric_name:engine.vllm.total_requests"], 412.0);
         assert_eq!(inner["metric_name:engine.vllm.swapped_requests"], 0.0);
@@ -1690,7 +1928,7 @@ mod tests {
             }];
         });
 
-        let event = build_metric_event(&snap, "dgx-01", "metrics");
+        let event = build_metric_event(&snap, "dgx-01", "metrics", MetricMode::Metrics);
         let inner = &event["fields"];
         assert_eq!(
             inner["metric_name:engine.vllm.prompt_tokens_per_sec"],
@@ -1732,7 +1970,7 @@ mod tests {
             s.engines = vec![engine_with(Some(1), Some(0))];
         });
 
-        let event = build_metric_event(&snap, "dgx-01", "metrics");
+        let event = build_metric_event(&snap, "dgx-01", "metrics", MetricMode::Metrics);
         let inner = &event["fields"];
         for key in [
             "spec_decode_acceptance_rate",
@@ -2043,6 +2281,47 @@ mod tests {
         })
         .await;
         assert_eq!(st.state, ExportState::Exporting);
+        drop(task);
+    }
+
+    #[tokio::test]
+    async fn the_exporter_in_events_mode_posts_plain_events_to_the_events_index() {
+        let mock = start_mock(None, 0).await;
+        let mut target = target();
+        target.url = mock.url.clone();
+        target.metrics_mode = MetricMode::Events;
+        let (tx, rx) = broadcast::channel::<String>(16);
+        let config = SharedHecConfig::new(RwLock::new(Some(target)));
+        let status = SharedExportStatus::new(Mutex::new(ExportStatus::disabled()));
+        let task = tokio::spawn(run_exporter(
+            rx,
+            config,
+            std::path::PathBuf::new(),
+            false,
+            status.clone(),
+            "test-host".into(),
+            Duration::from_secs(60),
+        ));
+
+        tx.send(active_json()).unwrap();
+        wait_status(&status, Duration::from_secs(2), |s| {
+            s.state == ExportState::Exporting && s.last_ok_ms.is_some()
+        })
+        .await;
+
+        let posts = mock.posts.lock().unwrap().clone();
+        let array: Value = serde_json::from_str(&posts[0]).unwrap();
+        let sample = &array.as_array().unwrap()[0];
+        // The mode moves the samples to the conventional index *and* changes
+        // the envelope, in the same POST — either alone would be invisible
+        // data: metrics in an events index, or events in a metrics index.
+        assert_eq!(sample["index"], "main");
+        assert_ne!(sample["event"], json!("metric"));
+        assert!(sample["event"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .any(|k| k.starts_with("gpu0_") || k.starts_with("cpu_")));
         drop(task);
     }
 
@@ -2653,7 +2932,7 @@ pub enum TestOutcome {
 /// answered. Like the exporter, this runs with the per-POST deadline, so a
 /// wedged HEC cannot wedge the settings dialog.
 pub async fn run_test(client: &reqwest::Client, target: &HecTarget, host: &str) -> TestOutcome {
-    let event = build_test_event(host, &target.index, now_ms());
+    let event = build_test_event(host, target.sample_index(), target.metrics_mode, now_ms());
     let response = client
         .post(&target.url)
         .header("Authorization", format!("Splunk {}", target.token))

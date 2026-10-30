@@ -68,7 +68,11 @@ curl -sk https://127.0.0.1:8088/services/collector/health   # → {"text":"HEC i
 ### 1.2 The index
 
 Metric data goes to a metric data-model index (`etc/apps/search/local/indexes.conf`
-here — note the correct file name is `indexes.conf`):
+here — note the correct file name is `indexes.conf`). This section only applies
+if the exporter is in **metric-events** mode; in **plain-events** mode
+(Settings → Export → Metric samples) the samples land in an ordinary event
+index instead — the `main` the GPU events already use is enough, and
+searching them is a plain `stats` over fields like `gpu0_utilization_pct`:
 
 ```ini
 [ai-perf]
@@ -96,7 +100,9 @@ management-API token (see §6).
   edits without a reload, or a rotated `pass4SymmKey`).
 - If a freshly minted token still 401s, bounce splunkd (`sudo /opt/splunk/bin/splunk restart`)
   and retest; check `splunkd.log` for `HttpInputDataHandler … token name=unknown`.
-- Scope tokens to the indexes the client needs (`indexes = ai-perf,main`). A valid
+- Scope tokens to the indexes the client needs (`indexes = ai-perf,main`). In
+  plain-events mode the samples join `main` too, so the allowlist does not
+  change when the mode does. A valid
   token missing the index fails with `400 code 7` ("index not available"), not 401.
 - Never hand `write_only`-exempt tokens around; the HEC token travels in every
   request's `Authorization: Splunk <token>` header (the scheme is `Splunk`, **not**

@@ -312,15 +312,15 @@ async fn get_export_status(State(state): State<AppState>) -> impl IntoResponse {
     axum::Json(status).into_response()
 }
 
-/// Posts the connectivity test event (`metric_name:spark_dashboard.connectivity.test`)
+/// Posts the connectivity test event (in the configured metric mode)
 /// and reports a fine-grained outcome the settings dialog maps to its
 /// dedicated copy. A misconfigured or absent section is a normal answer, not
 /// an HTTP error — the dialog needs a distinct line for it.
 ///
-/// The body carries an optional override (`{url, token, index}`) so the
-/// dialog can test an edit before saving it — an empty body (or one that
-/// fails to parse) tests the stored target unchanged, which is also what a
-/// pre-fix client still sends.
+/// The body carries an optional override (`{url, token, index, events_index,
+/// metrics_mode}`) so the dialog can test an edit before saving it — an empty
+/// body (or one that fails to parse) tests the stored target unchanged, which
+/// is also what a pre-toggle client still sends.
 async fn test_export(State(state): State<AppState>, body: Bytes) -> impl IntoResponse {
     let override_ = serde_json::from_slice(&body).unwrap_or_default();
     let stored = state.hec_config.read().await.clone();
@@ -337,7 +337,10 @@ async fn test_export(State(state): State<AppState>, body: Bytes) -> impl IntoRes
     let outcome = hec::run_test(&client, &target, &state.hostname).await;
     axum::Json(serde_json::json!({
         "outcome": serde_json::to_value(outcome).expect("outcome serializes"),
-        "index": target.index,
+        // Where the sample actually landed, which is the events index in
+        // events mode — naming `index` there would report an index the
+        // operator never wrote to.
+        "index": target.sample_index(),
     }))
     .into_response()
 }

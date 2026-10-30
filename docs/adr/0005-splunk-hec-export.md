@@ -58,7 +58,8 @@ snapshot:
   "source": "spark-dashboard",
   "sourcetype": "spark_dashboard",
   "index": "metrics",
-  "event": {
+  "event": "metric",
+  "fields": {
     "metric_name:gpu0.utilization_pct": 87.0,
     "metric_name:gpu0.power_watts": 142.5,
     "metric_name:gpu1.utilization_pct": 12.0,
@@ -67,6 +68,10 @@ snapshot:
   }
 }
 ```
+
+(The values live under `fields`, with `event` the literal string `"metric"` —
+the marker is what makes a metrics index index them. `build_metric_event` owns
+this shape.)
 
 - `time` (`_time`) comes from the **host clock** (the snapshot's
   `timestamp_ms`), never HEC receive time — delayed flushes must not land at
@@ -97,6 +102,47 @@ snapshot:
   start, never per heartbeat: the version stays searchable
   (`sourcetype=spark_dashboard_startup spark_dashboard_version=0.15.0`) without
   the index filling with version noise.
+
+### 2b. Sample format is the operator's choice (`metrics_mode`)
+
+The format above is the default, but it has a real cost that the ADR originally
+did not weigh: a metrics index is only searchable with `mstats`/`mclock`, over
+`metric_name` values. Operators asking "what was GPU temp on host X at 3pm"
+and AI agents writing SPL against the index both do badly on that — the
+complaint arrived from users of the exported data, not from the UI.
+
+So the samples are a two-valued choice, `export.hec.metrics_mode`, and the
+choice decides **which index they go to** (`HecTarget::sample_index()`):
+
+- `metrics` (the default, and the fallback for a config written before the
+  toggle existed): the multi-metric format above into `index`.
+- `events`: **one plain JSON event per sample** into `events_index`, the values
+  being the event itself, with flat dot-free field names —
+  `gpu0_utilization_pct`, `engine_vllm_req_running`. Searched with
+  `sourcetype=spark_dashboard | stats avg(gpu0_utilization_pct) by host`.
+
+Decisions inside this:
+
+- **One event per sample in both modes.** The "one event per metric" option
+  rejected below is rejected for *this* mode too, for the same reason: event
+  count ×40 for the same information.
+- **Flat underscore names**, not a copy of the metric names. `gpu0.utilization_pct`
+  would keep one vocabulary across both modes, but a dotted field name must be
+  quoted in SPL — the exact friction the mode exists to remove. The mapping is
+  one function (`event_field_name`: drop `metric_name:`, `.` → `_`).
+- **No third index field.** Plain-event samples ride `events_index`, which the
+  token already needs allowlisted for GPU events. A separate high-volume index
+  is one more setting and one more allowlist entry for no behaviour change.
+- **`source`/`sourcetype`/`host` are identical in both modes**, so a search
+  template that filters by `sourcetype=spark_dashboard` reads the same either
+  way, and switching modes back does not orphan history.
+- **The connectivity heartbeat follows the mode** (`build_test_event`), because
+  the Test button exists to prove the (format, index) pair the operator is
+  about to save. The dialog therefore sends `metrics_mode`, `index` and
+  `events_index` in its unsaved-edit override; the server reports back the
+  sample index it actually used.
+- **GPU, engine-model and startup events are unaffected** — plain events in
+  `events_index` in both modes.
 
 ### 3. Idle gating
 
@@ -143,11 +189,16 @@ config endpoint.
       "url": "https://splunk.example.com:8088/services/collector",
       "token": "…",
       "index": "metrics",
-      "events_index": "main"
+      "events_index": "main",
+      "metrics_mode": "metrics"
     }
   }
 }
 ```
+
+An absent `metrics_mode` is `metrics`, on both sides of the wire (serde
+default for the shared host-wide HEC file, schema default for the document
+projection), so an upgrade never relocates an operator's data.
 
 - **Presence = enabled.** No `enabled` boolean (drift-prone). "Disable export"
   deletes the whole section, **including the token** (credentials-stored-but-
@@ -167,9 +218,12 @@ settings dialog** (shadcn Dialog). The SLO settings stay where they are
 per-engine/model; a global menu implies host-scoped, and mixing the two
 scopes in one surface would confuse.
 
-"Export to Splunk" section: URL, token (masked input, write-only), metrics
-index, events index, **Test connection** button, status light + status line,
-Disable button.
+"Export to Splunk" section: URL, token (masked input, write-only), a **Metric
+samples** select (metric events → metrics index, or plain events → events
+index — see 2b) with a one-line note naming the index that choice implies,
+metrics index, events index, **Test connection** button, status light + status
+line, Disable button. The metrics index stays editable in plain-events mode —
+switching back must not have thrown the operator's choice away.
 
 **Test connection**: POSTs a real metrics event
 (`metric_name:spark_dashboard.connectivity.test=1`) to the configured index.
@@ -214,17 +268,27 @@ Stated in the settings-menu help text (the app does not verify these beyond
 the test probe):
 
 1. Splunk ≥ 8.0 (on-prem or Cloud), on-prem or Cloud.
-2. Target metrics index is a **metrics-type index** (pure-metrics; "metrics"
-   is a conventional name, not built-in).
-3. A dedicated HEC token whose `indexes` allowlist includes the configured
-   index (per-event `index` is rejected with 400 code 7 otherwise).
+2. Metric-events mode: the target metrics index is a **metrics-type index**
+   (pure-metrics; "metrics" is a conventional name, not built-in). Plain-events
+   mode: any ordinary event index, and the mode is then also the answer for
+   anyone who finds `mstats` unusable.
+3. A dedicated HEC token whose `indexes` allowlist includes every configured
+   index — samples go to the metrics index in metric-events mode and to the
+   events index in plain-events mode (per-event `index` outside the allowlist
+   is rejected with 400 code 7).
 
 ## Rejected alternatives
 
 - **One event per metric** (legacy `metric_name`/`value` fields): ~30-60×
   more events; only needed pre-8.0, which we don't support.
 - **Plain JSON into an index named "metrics"**: no data-model semantics;
-  the word "metrics" would be load-bearing nothing.
+  the word "metrics" would be load-bearing nothing. (Distinct from the
+  `metrics_mode: "events"` choice above, which sends plain JSON to a
+  *conventional* index and keeps the metrics path for operators who want it.)
+- **Dual-writing both formats**: answers the search complaint without asking
+  the operator, at double ingest volume and two copies of every sample to
+  reconcile when they disagree. The complaint was about searchability, not
+  about wanting a second format.
 - **`sourcetype=splunkmetric` line format**: not verifiable from a live
   official source; dropped rather than betting field names on it.
 - **Stopping/throttling the collector while HEC is down**: blinds the local
@@ -263,7 +327,12 @@ Rust (`#[cfg(test)]`):
   immediacy, gpu_events never gated.
 - Token masking: GET redacts, PUT-empty keeps, token absent from error paths.
 - Serialization mapping: snapshot → `metric_name:*` fields with identity
-  prefixes (`gpu0.`, `engine.<key>`), `_time` from host clock.
+  prefixes (`gpu0.`, `engine.<key>`), `_time` from host clock; and the events
+  mode of the same snapshot — flat underscore names, no `event: "metric"`, no
+  `fields` key — plus the name-flattening function itself.
+- Mode routing: `sample_index()` per mode; a config with no `metrics_mode` key
+  (the upgrade path) loads as metric events; an end-to-end exporter test asserts
+  an events-mode target posts plain events to the events index in one POST.
 - Test-probe response mapping (200/403/400-7/429/timeout → UI copy).
 - `/api/export-status` shape; dashboard-document migration adding
   `export.hec` (old document without the section loads and behaves as

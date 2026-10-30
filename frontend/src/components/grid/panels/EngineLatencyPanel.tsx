@@ -1,26 +1,26 @@
-import { TimeSeriesChart } from '@/components/charts/TimeSeriesChart'
-import { MetricTile } from '@/components/engines/EnginePanelPrimitives'
-import { LatencyModeControl } from '@/components/engines/LatencyModeControl'
-import { useLatencyMode } from '@/hooks/useLatencyMode'
-import { computeTrend } from '@/lib/engineStats'
-import { formatDurationMs, formatTtft, fmtVal } from '@/lib/format'
+import { TimeSeriesChart } from "@/components/charts/TimeSeriesChart";
+import { MetricTile } from "@/components/engines/EnginePanelPrimitives";
+import { LatencyModeControl } from "@/components/engines/LatencyModeControl";
+import { useLatencyMode } from "@/hooks/useLatencyMode";
+import { reportedMetricGroups } from "@/lib/engineMetrics";
+import { computeTrend } from "@/lib/engineStats";
+import { formatDurationMs, formatTtft, fmtVal } from "@/lib/format";
 import {
   pickLatencyValue,
   reportedLatencyStatistics,
   shownLatencyStatistic,
   type LatencyDimension,
   type LatencyMode,
-} from '@/lib/latencyMode'
-import { supportsCapability } from '@/lib/engineCapabilities'
-import type { EngineSeriesName } from '@/lib/metricsHistoryStore'
-import type { LatencyPercentiles } from '@/types/metrics'
-import { reportedLines } from './reportedLines'
-import { EnginePanelBody } from './EnginePanelBody'
-import { engineIdentity } from './engineLabel'
-import { EnginePanelNotice } from './PanelNotice'
-import { MultiEnginePanelBody } from './MultiEnginePanelBody'
-import { useEnginePanel, useEngineRows } from './useEnginePanel'
-import type { PanelContentProps } from '../panelRegistry'
+} from "@/lib/latencyMode";
+import type { EngineSeriesName } from "@/lib/metricsHistoryStore";
+import type { LatencyPercentiles } from "@/types/metrics";
+import { reportedLines } from "./reportedLines";
+import { EnginePanelBody } from "./EnginePanelBody";
+import { engineIdentity } from "./engineLabel";
+import { EnginePanelNotice } from "./PanelNotice";
+import { MultiEnginePanelBody } from "./MultiEnginePanelBody";
+import { useEnginePanel, useEngineRows } from "./useEnginePanel";
+import type { PanelContentProps } from "../panelRegistry";
 
 /**
  * The latency an engine is serving at: time to first token, end to end, queue
@@ -40,10 +40,10 @@ import type { PanelContentProps } from '../panelRegistry'
  * the same whichever engine it shows (ADR-0004).
  */
 export function EngineLatencyPanel({ panel }: PanelContentProps) {
-  const rows = useEngineRows(panel)
-  const resolution = useEnginePanel(panel)
-  const [mode, setMode] = useLatencyMode()
-  if (rows.status === 'rows') {
+  const rows = useEngineRows(panel);
+  const resolution = useEnginePanel(panel);
+  const [mode, setMode] = useLatencyMode();
+  if (rows.status === "rows") {
     // One row per engine, each on its own TTFT. A row follows the panel's
     // statistic unless its engine ships no histograms — llama.cpp rows fall
     // back to the mean, exactly as a pinned panel for it does.
@@ -52,27 +52,37 @@ export function EngineLatencyPanel({ panel }: PanelContentProps) {
         seriesLabel="TTFT"
         rows={rows.rows}
         pick={(row) => {
-          const metric = row.metric
+          const metric = row.metric;
           const rowMode =
-            metric && supportsCapability(row.engine.engine_type, 'latencyPercentiles')
+            metric && reportedMetricGroups(row.engine).has("TtftPercentiles")
               ? mode
-              : 'avg'
+              : "avg";
           const value = metric
-            ? pickLatencyValue(rowMode, metric('ttft_ms'), metric('ttft_percentiles'))
-            : null
-          const series = row.series
+            ? pickLatencyValue(
+                rowMode,
+                metric("ttft_ms"),
+                metric("ttft_percentiles"),
+              )
+            : null;
+          const series = row.series;
           // The tiles the single view renders, at full size, over this row's
           // engine — E2E, queue time, ITL, TPOT and batch size, on the same
           // statistic the row's headline uses.
           const e2e = metric
-            ? pickLatencyValue(rowMode, metric('e2e_latency_ms'), metric('e2e_percentiles'))
-            : null
-          const e2eDisplay = formatDurationMs(e2e)
-          const batch = metric ? metric('avg_batch_size') : null
+            ? pickLatencyValue(
+                rowMode,
+                metric("e2e_latency_ms"),
+                metric("e2e_percentiles"),
+              )
+            : null;
+          const e2eDisplay = formatDurationMs(e2e);
+          const batch = metric ? metric("avg_batch_size") : null;
           return {
             value,
-            displayValue: metric ? `${fmtVal(value, formatTtft)} ms` : undefined,
-            unit: 'ms',
+            displayValue: metric
+              ? `${fmtVal(value, formatTtft)} ms`
+              : undefined,
+            unit: "ms",
             data: row.series ? row.series(LATENCY_SERIES.ttft[rowMode]) : [],
             tiles: metric ? (
               <div className="grid grid-cols-2 gap-1.5">
@@ -80,22 +90,26 @@ export function EngineLatencyPanel({ panel }: PanelContentProps) {
                   label="TTFT"
                   value={fmtVal(value, formatTtft)}
                   unit="ms"
-                  trend={computeTrend(series ? series(LATENCY_SERIES.ttft[rowMode]) : [])}
+                  trend={computeTrend(
+                    series ? series(LATENCY_SERIES.ttft[rowMode]) : [],
+                  )}
                   invertTrend
                 />
                 <MetricTile
                   label="E2E"
                   value={e2eDisplay.value}
                   unit={e2eDisplay.unit}
-                  trend={computeTrend(series ? series(LATENCY_SERIES.e2e[rowMode]) : [])}
+                  trend={computeTrend(
+                    series ? series(LATENCY_SERIES.e2e[rowMode]) : [],
+                  )}
                   invertTrend
                 />
-                {supportsCapability(row.engine.engine_type, 'queueTime') && (
+                {reportedMetricGroups(row.engine).has("QueueTime") && (
                   <MetricTile
                     label="Queue"
-                    value={fmtVal(metric('queue_time_ms'), formatTtft)}
+                    value={fmtVal(metric("queue_time_ms"), formatTtft)}
                     unit="ms"
-                    trend={computeTrend(series ? series('queueTime') : [])}
+                    trend={computeTrend(series ? series("queueTime") : [])}
                     invertTrend
                   />
                 )}
@@ -104,43 +118,51 @@ export function EngineLatencyPanel({ panel }: PanelContentProps) {
                   value={fmtVal(
                     pickLatencyValue(
                       rowMode,
-                      metric('inter_token_latency_ms'),
-                      metric('itl_percentiles'),
+                      metric("inter_token_latency_ms"),
+                      metric("itl_percentiles"),
                     ),
                     formatTtft,
                   )}
                   unit="ms"
-                  trend={computeTrend(series ? series(LATENCY_SERIES.itl[rowMode]) : [])}
+                  trend={computeTrend(
+                    series ? series(LATENCY_SERIES.itl[rowMode]) : [],
+                  )}
                   invertTrend
                 />
                 <MetricTile
                   label="TPOT"
                   value={fmtVal(
-                    pickLatencyValue(rowMode, metric('tpot_ms'), metric('tpot_percentiles')),
+                    pickLatencyValue(
+                      rowMode,
+                      metric("tpot_ms"),
+                      metric("tpot_percentiles"),
+                    ),
                     formatTtft,
                   )}
                   unit="ms"
-                  trend={computeTrend(series ? series(LATENCY_SERIES.tpot[rowMode]) : [])}
+                  trend={computeTrend(
+                    series ? series(LATENCY_SERIES.tpot[rowMode]) : [],
+                  )}
                   invertTrend
                 />
                 <MetricTile
                   label="Batch"
-                  value={batch !== null ? batch.toFixed(1) : '--'}
+                  value={batch !== null ? batch.toFixed(1) : "--"}
                   unit="/step"
-                  trend={computeTrend(series ? series('batchSize') : [])}
+                  trend={computeTrend(series ? series("batchSize") : [])}
                 />
               </div>
             ) : undefined,
-          }
+          };
         }}
       />
-    )
+    );
   }
-  if (resolution.status !== 'resolved' && resolution.status !== 'aggregate') {
-    return <EnginePanelNotice resolution={resolution} />
+  if (resolution.status !== "resolved" && resolution.status !== "aggregate") {
+    return <EnginePanelNotice resolution={resolution} />;
   }
 
-  const { metric, series, reports } = resolution
+  const { metric, series, reports } = resolution;
   /** One latency figure in the statistic shown. One the engine reports in no
    *  statistic it could be shown in keeps its plain name and is not reported. */
   const dimension = (
@@ -149,8 +171,12 @@ export function EngineLatencyPanel({ panel }: PanelContentProps) {
     mean: number | null,
     percentiles: LatencyPercentiles | null,
   ) => {
-    const statistic = shownLatencyStatistic(mode, reportedLatencyStatistics(key, reports))
-    if (statistic === null) return { label: name, reported: false, value: null, series: [] }
+    const statistic = shownLatencyStatistic(
+      mode,
+      reportedLatencyStatistics(key, reports),
+    );
+    if (statistic === null)
+      return { label: name, reported: false, value: null, series: [] };
     return {
       // A mean standing in for the percentile the header names says what it
       // is: under the percentile's heading it would read as a healthy tail.
@@ -158,30 +184,70 @@ export function EngineLatencyPanel({ panel }: PanelContentProps) {
       reported: true,
       value: pickLatencyValue(statistic, mean, percentiles),
       series: series(LATENCY_SERIES[key][statistic]),
-    }
-  }
-  const ttft = dimension('TTFT', 'ttft', metric('ttft_ms'), metric('ttft_percentiles'))
-  const e2e = dimension('E2E', 'e2e', metric('e2e_latency_ms'), metric('e2e_percentiles'))
-  const itl = dimension('ITL', 'itl', metric('inter_token_latency_ms'), metric('itl_percentiles'))
-  const tpot = dimension('TPOT', 'tpot', metric('tpot_ms'), metric('tpot_percentiles'))
+    };
+  };
+  const ttft = dimension(
+    "TTFT",
+    "ttft",
+    metric("ttft_ms"),
+    metric("ttft_percentiles"),
+  );
+  const e2e = dimension(
+    "E2E",
+    "e2e",
+    metric("e2e_latency_ms"),
+    metric("e2e_percentiles"),
+  );
+  const itl = dimension(
+    "ITL",
+    "itl",
+    metric("inter_token_latency_ms"),
+    metric("itl_percentiles"),
+  );
+  const tpot = dimension(
+    "TPOT",
+    "tpot",
+    metric("tpot_ms"),
+    metric("tpot_percentiles"),
+  );
   // Queue wait is a mean in every mode, as it always has been.
-  const queueReported = reports('QueueTime')
-  const queueSeries = queueReported ? series('queueTime') : []
+  const queueReported = reports("QueueTime");
+  const queueSeries = queueReported ? series("queueTime") : [];
   // Tokens per engine step is not a latency: it is its own group, and this
   // panel is only where it is shown.
-  const batchReported = reports('BatchSize')
-  const batchSize = metric('avg_batch_size')
-  const e2eShown = formatDurationMs(e2e.value)
+  const batchReported = reports("BatchSize");
+  const batchSize = metric("avg_batch_size");
+  const e2eShown = formatDurationMs(e2e.value);
 
   // TTFT lives on the left axis (typically hundreds of ms); queue, ITL and
   // TPOT share a right axis (often single or double digits) so their variation
   // stays visible against the TTFT scale.
   const chartSeries = reportedLines([
-    ttft.reported && { data: ttft.series, label: ttft.label, color: '#f59e0b', axis: 'left' },
-    queueReported && { data: queueSeries, label: 'Queue', color: '#8b5cf6', axis: 'right' },
-    itl.reported && { data: itl.series, label: itl.label, color: '#14b8a6', axis: 'right' },
-    tpot.reported && { data: tpot.series, label: tpot.label, color: '#ec4899', axis: 'right' },
-  ])
+    ttft.reported && {
+      data: ttft.series,
+      label: ttft.label,
+      color: "#f59e0b",
+      axis: "left",
+    },
+    queueReported && {
+      data: queueSeries,
+      label: "Queue",
+      color: "#8b5cf6",
+      axis: "right",
+    },
+    itl.reported && {
+      data: itl.series,
+      label: itl.label,
+      color: "#14b8a6",
+      axis: "right",
+    },
+    tpot.reported && {
+      data: tpot.series,
+      label: tpot.label,
+      color: "#ec4899",
+      axis: "right",
+    },
+  ]);
 
   return (
     <EnginePanelBody
@@ -207,7 +273,7 @@ export function EngineLatencyPanel({ panel }: PanelContentProps) {
           />
           <MetricTile
             label="Queue"
-            value={fmtVal(metric('queue_time_ms'), formatTtft)}
+            value={fmtVal(metric("queue_time_ms"), formatTtft)}
             unit="ms"
             trend={computeTrend(queueSeries)}
             invertTrend
@@ -231,9 +297,11 @@ export function EngineLatencyPanel({ panel }: PanelContentProps) {
           />
           <MetricTile
             label="Batch"
-            value={batchSize !== null ? batchSize.toFixed(1) : '--'}
+            value={batchSize !== null ? batchSize.toFixed(1) : "--"}
             unit="/step"
-            trend={batchReported ? computeTrend(series('batchSize')) : undefined}
+            trend={
+              batchReported ? computeTrend(series("batchSize")) : undefined
+            }
             notReported={!batchReported}
           />
         </div>
@@ -244,7 +312,7 @@ export function EngineLatencyPanel({ panel }: PanelContentProps) {
         ) : undefined
       }
     />
-  )
+  );
 }
 
 /**
@@ -253,8 +321,16 @@ export function EngineLatencyPanel({ panel }: PanelContentProps) {
  * re-reads history rather than starting a new one.
  */
 const LATENCY_SERIES = {
-  ttft: { avg: 'ttft', p50: 'ttftP50', p95: 'ttftP95', p99: 'ttftP99' },
-  itl: { avg: 'interTokenLatency', p50: 'itlP50', p95: 'itlP95', p99: 'itlP99' },
-  e2e: { avg: 'e2eLatency', p50: 'e2eP50', p95: 'e2eP95', p99: 'e2eP99' },
-  tpot: { avg: 'tpot', p50: 'tpotP50', p95: 'tpotP95', p99: 'tpotP99' },
-} as const satisfies Record<LatencyDimension, Record<LatencyMode, EngineSeriesName>>
+  ttft: { avg: "ttft", p50: "ttftP50", p95: "ttftP95", p99: "ttftP99" },
+  itl: {
+    avg: "interTokenLatency",
+    p50: "itlP50",
+    p95: "itlP95",
+    p99: "itlP99",
+  },
+  e2e: { avg: "e2eLatency", p50: "e2eP50", p95: "e2eP95", p99: "e2eP99" },
+  tpot: { avg: "tpot", p50: "tpotP50", p95: "tpotP95", p99: "tpotP99" },
+} as const satisfies Record<
+  LatencyDimension,
+  Record<LatencyMode, EngineSeriesName>
+>;

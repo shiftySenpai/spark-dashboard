@@ -28,11 +28,12 @@ default:
   engine panels), so heterogeneous engines are read side by side instead of
   merged.
 
-Only one can render a given panel. **The fork's row view stands** because it is
-what this product does today, and because adopting upstream's version would have
-meant deleting the fork's row rendering from six panels and ~11 fork tests.
-Upstream's aggregate code stays and stays live elsewhere (panel identity,
-coverage strings, single-engine panels all use it).
+Only one can render a given panel. **The fork's row view stands** — decided by
+the operator on 2026-10-29, because seeing where engines differ (prefill against
+decode throughput, one engine's TPOT against another's) is the point of these
+panels, and merging them into one figure hides exactly that. Upstream's aggregate
+code stays and stays live elsewhere (panel identity, coverage strings, and every
+panel pinned to one engine).
 
 Consequences recorded rather than fixed:
 
@@ -49,9 +50,18 @@ preference itself is still in use everywhere it does not compete —
 `defaultEngineEndpoint` drives single-engine hosts and every page configured to
 name one engine.
 
-The fix, when it is taken: a per-panel (or per-page) switch between *combined*
-and *per-engine rows*, which lets all 16 tests come back. It is a UI addition,
-not a merge resolution, so it is out of scope here.
+The fix, if the combined reading is ever wanted as well: a per-panel switch
+between *combined* and *per-engine rows*, which lets all 16 tests come back.
+Until then those tests describe a rendering this product does not do.
+
+Because the rows are now permanent rather than provisional, the fork's own
+capability table (`engineCapabilities.ts`) was deleted with them: its three
+remaining uses in `EngineLatencyPanel` and `EngineSloGoodputPanel` read the
+wire's declared groups instead (`TtftPercentiles`, `QueueTime`), the same source
+the single-engine panels and the cache row already used. A row's "this engine
+does not report it" now comes from the adapter that would have had to fill it —
+one source of truth for which engine shows what, instead of a hand-maintained
+table that had already drifted from the Rust declarations.
 
 ## 2. Duplications removed (fork implementation deleted, upstream's kept)
 
@@ -59,15 +69,15 @@ not a merge resolution, so it is out of scope here.
 | --- | --- |
 | `EngineAdapter::metrics_disabled()` + per-adapter state tracking | `metrics_off()` + `metrics_launch_flag()`; `EngineState::poll()` sets the fork's wire field `metrics_disabled` from them |
 | `metric_groups: HashSet<MetricGroup>` **method** on every adapter | `metric_groups()` **trait method** returning a `BTreeSet` |
-| `frontend/src/lib/engineCapabilities.ts` gating in the single-engine panels | the wire's `metric_groups` + `reportedMetricGroups()`; `EngineCachePanel`'s single-engine path now reads `reports('KvCache')` |
+| `frontend/src/lib/engineCapabilities.ts`, deleted outright: its single-engine uses went in the merge and its last three (latency mode fallback, Queue tile, Goodput row gate) went with the row view | the wire's `metric_groups` + `reportedMetricGroups()` |
 | `frontend/src/components/grid/panels/engineLabel.ts` (a wrapper over the fork's `engineLabelStore`) | upstream's richer `engineLabel` (mode, host+port, container name/id, pid, launch cmdline) |
 | Fork's `EngineSnapshot.recent_requests` field ordering experiment | `recent_requests` at the end (the snapshot-key test pins the list) |
 | Fork's `src/engines/llama_cpp.rs` | upstream's `src/engines/llamacpp.rs` (same adapter, plus shared-plumbing rewrite). Fork-only additions to that file are gone |
 
-`engineCapabilities.ts` itself **stays**: the fork's row view still gates through
-`supportsCapability`, and `Sglang` / `Ollama` rows were added to its table so
-the union compiles. It is the second source of truth again; it goes when §1 is
-resolved.
+One consequence of the table going: what an Ollama row hides now follows
+upstream's `ollama.rs`, which declares an empty group set, so its rows show the
+counters it has and say "not reported" for the rest — including the KV tile the
+table used to show.
 
 ## 3. Fork mechanisms upstream has no equivalent for (kept, side by side)
 

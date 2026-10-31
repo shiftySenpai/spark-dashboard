@@ -1,0 +1,137 @@
+[
+  {
+    "id": "ds_ch_cache",
+    "name": "Chart: cache (10m)",
+    "query": "| mstats avg(engine.vllm.kv_cache_percent) AS kv, avg(engine.vllm.prefix_cache_hit_rate) AS prefix, span=10s where index=ai-perf earliest=-10m"
+  },
+  {
+    "id": "ds_ch_cpu",
+    "name": "Chart: CPU (10m)",
+    "query": "| mstats avg(cpu.utilization_pct) AS cpu, span=10s where index=ai-perf earliest=-10m"
+  },
+  {
+    "id": "ds_ch_decode",
+    "name": "Chart: decode (10m)",
+    "query": "| mstats avg(engine.vllm.tokens_per_sec) AS decode_live, avg(engine.vllm.avg_tokens_per_sec) AS decode_avg, avg(engine.vllm.per_request_tps) AS decode_perreq, span=10s where index=ai-perf earliest=-10m"
+  },
+  {
+    "id": "ds_ch_disk",
+    "name": "Chart: disk (10m)",
+    "query": "| mstats avg(disk.read_bytes_per_sec) AS r, avg(disk.write_bytes_per_sec) AS w, span=10s where index=ai-perf earliest=-10m | eval \"Read (MB/s)\"=round(r/1048576,2), \"Write (MB/s)\"=round(w/1048576,2) | fields - r, w"
+  },
+  {
+    "id": "ds_ch_e2e",
+    "name": "Chart: E2E latency (10m)",
+    "query": "| mstats avg(engine.vllm.e2e_latency_ms) AS e2e_ms, span=10s where index=ai-perf earliest=-10m | eval \"E2E (s)\"=round(e2e_ms/1000,2) | fields - e2e_ms"
+  },
+  {
+    "id": "ds_ch_gpu_mem",
+    "name": "Chart: GPU memory (10m)",
+    "query": "| mstats avg(gpu0.memory_used_bytes) AS mem, span=10s where index=ai-perf earliest=-10m | eval \"GPU Mem (GB)\"=round(mem/1073741824,2) | fields - mem"
+  },
+  {
+    "id": "ds_ch_gpu_power",
+    "name": "Chart: GPU power (10m)",
+    "query": "| mstats avg(gpu0.power_watts) AS power, span=10s where index=ai-perf earliest=-10m"
+  },
+  {
+    "id": "ds_ch_gpu_temp",
+    "name": "Chart: GPU temp (10m)",
+    "query": "| mstats avg(gpu0.temperature_celsius) AS temp, span=10s where index=ai-perf earliest=-10m"
+  },
+  {
+    "id": "ds_ch_gpu_util",
+    "name": "Chart: GPU util (10m)",
+    "query": "| mstats avg(gpu0.utilization_pct) AS util, span=10s where index=ai-perf earliest=-10m"
+  },
+  {
+    "id": "ds_ch_latency",
+    "name": "Chart: latency (10m)",
+    "query": "| mstats avg(engine.vllm.ttft_ms) AS ttft, avg(engine.vllm.queue_time_ms) AS queue, avg(engine.vllm.tpot_ms) AS tpot, span=10s where index=ai-perf earliest=-10m"
+  },
+  {
+    "id": "ds_ch_mem",
+    "name": "Chart: memory (10m)",
+    "query": "| mstats avg(memory.used_bytes) AS used, avg(memory.available_bytes) AS avail, span=10s where index=ai-perf earliest=-10m | eval \"Used (GB)\"=round(used/1073741824,2), \"Avail (GB)\"=round(avail/1073741824,2) | fields - used, avail"
+  },
+  {
+    "id": "ds_ch_net",
+    "name": "Chart: network (10m)",
+    "query": "| mstats avg(network.rx_bytes_per_sec) AS rx, avg(network.tx_bytes_per_sec) AS tx, span=10s where index=ai-perf earliest=-10m | eval \"RX (MB/s)\"=round(rx/1048576,2), \"TX (MB/s)\"=round(tx/1048576,2) | fields - rx, tx"
+  },
+  {
+    "id": "ds_ch_prefill",
+    "name": "Chart: prefill (10m)",
+    "query": "| mstats avg(engine.vllm.prompt_tokens_per_sec) AS prompt_live, avg(engine.vllm.avg_prompt_tokens_per_sec) AS prompt_avg, avg(engine.vllm.per_request_prompt_tps) AS prompt_perreq, span=10s where index=ai-perf earliest=-10m"
+  },
+  {
+    "id": "ds_ch_requests",
+    "name": "Chart: requests (10m)",
+    "query": "| mstats avg(engine.vllm.req_running) AS active, avg(engine.vllm.req_waiting) AS queued, avg(engine.vllm.total_requests) AS total, span=10s where index=ai-perf earliest=-10m"
+  },
+  {
+    "id": "ds_events",
+    "name": "GPU events (24h)",
+    "query": "| search index=main sourcetype=spark_dashboard_gpu_event earliest=-24h | head 15"
+  },
+  {
+    "id": "ds_sv_cache",
+    "name": "Engine: cache & spec decode (5m)",
+    "query": "| mstats avg(engine.vllm.kv_cache_percent) AS kv, avg(engine.vllm.prefix_cache_hit_rate) AS prefix_hit, avg(engine.vllm.prefix_cache_queries_total) AS prefix_q, avg(engine.vllm.spec_decode_acceptance_rate) AS tar, avg(engine.vllm.spec_decode_accepted_tokens_total) AS accepted, avg(engine.vllm.spec_decode_draft_tokens_total) AS draft where index=ai-perf earliest=-5m"
+  },
+  {
+    "id": "ds_sv_cpu",
+    "name": "CPU (5m)",
+    "query": "| mstats avg(cpu.utilization_pct) AS cpu where index=ai-perf earliest=-5m"
+  },
+  {
+    "id": "ds_sv_decode",
+    "name": "Engine: decode (5m)",
+    "query": "| mstats avg(engine.vllm.tokens_per_sec) AS decode_live, avg(engine.vllm.avg_tokens_per_sec) AS decode_avg, avg(engine.vllm.per_request_tps) AS decode_perreq, avg(engine.vllm.total_generation_tokens) AS decode_total where index=ai-perf earliest=-5m"
+  },
+  {
+    "id": "ds_sv_disk",
+    "name": "Disk (5m)",
+    "query": "| mstats avg(disk.read_bytes_per_sec) AS r, avg(disk.write_bytes_per_sec) AS w where index=ai-perf earliest=-5m | eval r_mbs=round(r/1048576,1), w_mbs=round(w/1048576,1)"
+  },
+  {
+    "id": "ds_sv_feed",
+    "name": "vLLM feed status",
+    "query": "| mstats count(engine.vllm.tokens_per_sec) AS c where index=ai-perf earliest=-3m | eval status=if(c>0,\"live\",\"down\")"
+  },
+  {
+    "id": "ds_sv_gpu",
+    "name": "GPU - 5m",
+    "query": "| mstats avg(gpu0.utilization_pct) AS util, avg(gpu0.temperature_celsius) AS temp, avg(gpu0.power_watts) AS power, avg(gpu0.memory_used_bytes) AS mem_used, avg(gpu0.memory_total_bytes) AS mem_total where index=ai-perf earliest=-5m | eval mem_used_gb=round(mem_used/1073741824,1), mem_total_gb=round(mem_total/1073741824,1)"
+  },
+  {
+    "id": "ds_sv_hec",
+    "name": "HEC export status",
+    "query": "| mstats avg(spark_dashboard.connectivity.test) AS c where index=ai-perf earliest=-5m | eval status=if(isnull(c),\"unconfigured\",if(c>=1,\"live\",\"down\"))"
+  },
+  {
+    "id": "ds_sv_latency",
+    "name": "Engine: latency (5m)",
+    "query": "| mstats avg(engine.vllm.ttft_ms) AS ttft, avg(engine.vllm.e2e_latency_ms) AS e2e, avg(engine.vllm.queue_time_ms) AS queue, avg(engine.vllm.tpot_ms) AS tpot, avg(engine.vllm.avg_batch_size) AS batch where index=ai-perf earliest=-5m"
+  },
+  {
+    "id": "ds_sv_mem",
+    "name": "Memory (5m)",
+    "query": "| mstats avg(memory.used_bytes) AS mem_used, avg(memory.available_bytes) AS mem_avail where index=ai-perf earliest=-5m | eval used_gb=round(mem_used/1073741824,1), avail_gb=round(mem_avail/1073741824,1)"
+  },
+  {
+    "id": "ds_sv_net",
+    "name": "Network (5m)",
+    "query": "| mstats avg(network.rx_bytes_per_sec) AS rx, avg(network.tx_bytes_per_sec) AS tx where index=ai-perf earliest=-5m | eval rx_mbs=round(rx/1048576,2), tx_mbs=round(tx/1048576,2)"
+  },
+  {
+    "id": "ds_sv_prefill",
+    "name": "Engine: prefill (5m)",
+    "query": "| mstats avg(engine.vllm.prompt_tokens_per_sec) AS prompt_live, avg(engine.vllm.avg_prompt_tokens_per_sec) AS prompt_avg, avg(engine.vllm.per_request_prompt_tps) AS prompt_perreq, avg(engine.vllm.total_prompt_tokens) AS prompt_total where index=ai-perf earliest=-5m"
+  },
+  {
+    "id": "ds_sv_requests",
+    "name": "Engine: requests (5m)",
+    "query": "| mstats avg(engine.vllm.req_running) AS active, avg(engine.vllm.req_waiting) AS queued, avg(engine.vllm.total_requests) AS total, avg(engine.vllm.swapped_requests) AS swapped, avg(engine.vllm.preemptions_total) AS preempt where index=ai-perf earliest=-5m"
+  }
+]

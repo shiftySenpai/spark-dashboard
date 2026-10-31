@@ -28,7 +28,22 @@ Thumbs.db
 
 # Splunk stuff
 SplunkHEC-spec.md
-Splunk-App/
+# The Splunk app is fork-only (never goes upstream), but its source is tracked:
+# the installable app tree, the two dashboard JSONs, the tools that regenerate
+# them, and the perf write-up. Captures, screenshots, .tgz packages and out/ stay
+# ignored. Negating a dir before excluding its contents is required by gitignore.
+Splunk-App/*
+!Splunk-App/README.md
+!Splunk-App/app/
+!Splunk-App/dashboards/
+!Splunk-App/perf/
+Splunk-App/perf/*
+!Splunk-App/perf/*.md
+!Splunk-App/perf/*.json
+!Splunk-App/tools/
+Splunk-App/tools/*
+!Splunk-App/tools/*.js
+!Splunk-App/tools/promote.sh
 
 # Local tooling
 deploy-local.sh

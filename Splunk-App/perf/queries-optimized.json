@@ -1,0 +1,117 @@
+[
+  {
+    "id": "ds_base_engine",
+    "name": "BASE ds_base_engine",
+    "query": "| mstats, avg(engine.vllm.prompt_tokens_per_sec) AS prompt_live, avg(engine.vllm.avg_prompt_tokens_per_sec) AS prompt_avg, avg(engine.vllm.per_request_prompt_tps) AS prompt_perreq, avg(engine.vllm.total_prompt_tokens) AS prompt_total, avg(engine.vllm.tokens_per_sec) AS decode_live, avg(engine.vllm.avg_tokens_per_sec) AS decode_avg, avg(engine.vllm.per_request_tps) AS decode_perreq, avg(engine.vllm.total_generation_tokens) AS decode_total, avg(engine.vllm.ttft_ms) AS ttft, avg(engine.vllm.e2e_latency_ms) AS e2e_ms, avg(engine.vllm.queue_time_ms) AS queue, avg(engine.vllm.tpot_ms) AS tpot, avg(engine.vllm.avg_batch_size) AS batch, avg(engine.vllm.req_running) AS active, avg(engine.vllm.req_waiting) AS queued, avg(engine.vllm.total_requests) AS total, avg(engine.vllm.swapped_requests) AS swapped, avg(engine.vllm.preemptions_total) AS preempt, avg(engine.vllm.kv_cache_percent) AS kv, avg(engine.vllm.prefix_cache_hit_rate) AS prefix_hit, avg(engine.vllm.prefix_cache_queries_total) AS prefix_q, avg(engine.vllm.spec_decode_acceptance_rate) AS tar, avg(engine.vllm.spec_decode_accepted_tokens_total) AS accepted, avg(engine.vllm.spec_decode_draft_tokens_total) AS draft, span=10s where index=ai-perf earliest=-10m | eval ref_time=now()"
+  },
+  {
+    "id": "ds_base_hw",
+    "name": "BASE ds_base_hw",
+    "query": "| mstats, avg(gpu0.utilization_pct) AS util, avg(gpu0.temperature_celsius) AS temp, avg(gpu0.power_watts) AS power, avg(gpu0.memory_used_bytes) AS gpu_mem_used, avg(gpu0.memory_total_bytes) AS gpu_mem_total, avg(cpu.utilization_pct) AS cpu, avg(memory.used_bytes) AS mem_used, avg(memory.available_bytes) AS mem_avail, avg(disk.read_bytes_per_sec) AS disk_r, avg(disk.write_bytes_per_sec) AS disk_w, avg(network.rx_bytes_per_sec) AS rx, avg(network.tx_bytes_per_sec) AS tx, span=10s where index=ai-perf earliest=-10m | eval ref_time=now()"
+  },
+  {
+    "id": "ds_base_engine",
+    "name": "Base: engine metrics (10m, 10s buckets)",
+    "query": "| mstats, avg(engine.vllm.prompt_tokens_per_sec) AS prompt_live, avg(engine.vllm.avg_prompt_tokens_per_sec) AS prompt_avg, avg(engine.vllm.per_request_prompt_tps) AS prompt_perreq, avg(engine.vllm.total_prompt_tokens) AS prompt_total, avg(engine.vllm.tokens_per_sec) AS decode_live, avg(engine.vllm.avg_tokens_per_sec) AS decode_avg, avg(engine.vllm.per_request_tps) AS decode_perreq, avg(engine.vllm.total_generation_tokens) AS decode_total, avg(engine.vllm.ttft_ms) AS ttft, avg(engine.vllm.e2e_latency_ms) AS e2e_ms, avg(engine.vllm.queue_time_ms) AS queue, avg(engine.vllm.tpot_ms) AS tpot, avg(engine.vllm.avg_batch_size) AS batch, avg(engine.vllm.req_running) AS active, avg(engine.vllm.req_waiting) AS queued, avg(engine.vllm.total_requests) AS total, avg(engine.vllm.swapped_requests) AS swapped, avg(engine.vllm.preemptions_total) AS preempt, avg(engine.vllm.kv_cache_percent) AS kv, avg(engine.vllm.prefix_cache_hit_rate) AS prefix_hit, avg(engine.vllm.prefix_cache_queries_total) AS prefix_q, avg(engine.vllm.spec_decode_acceptance_rate) AS tar, avg(engine.vllm.spec_decode_accepted_tokens_total) AS accepted, avg(engine.vllm.spec_decode_draft_tokens_total) AS draft, span=10s where index=ai-perf earliest=-10m | eval ref_time=now()"
+  },
+  {
+    "id": "ds_base_hw",
+    "name": "Base: hardware metrics (10m, 10s buckets)",
+    "query": "| mstats, avg(gpu0.utilization_pct) AS util, avg(gpu0.temperature_celsius) AS temp, avg(gpu0.power_watts) AS power, avg(gpu0.memory_used_bytes) AS gpu_mem_used, avg(gpu0.memory_total_bytes) AS gpu_mem_total, avg(cpu.utilization_pct) AS cpu, avg(memory.used_bytes) AS mem_used, avg(memory.available_bytes) AS mem_avail, avg(disk.read_bytes_per_sec) AS disk_r, avg(disk.write_bytes_per_sec) AS disk_w, avg(network.rx_bytes_per_sec) AS rx, avg(network.tx_bytes_per_sec) AS tx, span=10s where index=ai-perf earliest=-10m | eval ref_time=now()"
+  },
+  {
+    "id": "ds_ch_cache_emulated",
+    "name": "emulated: Chart: cache (10m, chained)",
+    "query": "| mstats, avg(engine.vllm.prompt_tokens_per_sec) AS prompt_live, avg(engine.vllm.avg_prompt_tokens_per_sec) AS prompt_avg, avg(engine.vllm.per_request_prompt_tps) AS prompt_perreq, avg(engine.vllm.total_prompt_tokens) AS prompt_total, avg(engine.vllm.tokens_per_sec) AS decode_live, avg(engine.vllm.avg_tokens_per_sec) AS decode_avg, avg(engine.vllm.per_request_tps) AS decode_perreq, avg(engine.vllm.total_generation_tokens) AS decode_total, avg(engine.vllm.ttft_ms) AS ttft, avg(engine.vllm.e2e_latency_ms) AS e2e_ms, avg(engine.vllm.queue_time_ms) AS queue, avg(engine.vllm.tpot_ms) AS tpot, avg(engine.vllm.avg_batch_size) AS batch, avg(engine.vllm.req_running) AS active, avg(engine.vllm.req_waiting) AS queued, avg(engine.vllm.total_requests) AS total, avg(engine.vllm.swapped_requests) AS swapped, avg(engine.vllm.preemptions_total) AS preempt, avg(engine.vllm.kv_cache_percent) AS kv, avg(engine.vllm.prefix_cache_hit_rate) AS prefix_hit, avg(engine.vllm.prefix_cache_queries_total) AS prefix_q, avg(engine.vllm.spec_decode_acceptance_rate) AS tar, avg(engine.vllm.spec_decode_accepted_tokens_total) AS accepted, avg(engine.vllm.spec_decode_draft_tokens_total) AS draft, span=10s where index=ai-perf earliest=-10m | fields _time, kv, prefix"
+  },
+  {
+    "id": "ds_ch_cpu_emulated",
+    "name": "emulated: Chart: CPU (10m, chained)",
+    "query": "| mstats, avg(gpu0.utilization_pct) AS util, avg(gpu0.temperature_celsius) AS temp, avg(gpu0.power_watts) AS power, avg(gpu0.memory_used_bytes) AS gpu_mem_used, avg(gpu0.memory_total_bytes) AS gpu_mem_total, avg(cpu.utilization_pct) AS cpu, avg(memory.used_bytes) AS mem_used, avg(memory.available_bytes) AS mem_avail, avg(disk.read_bytes_per_sec) AS disk_r, avg(disk.write_bytes_per_sec) AS disk_w, avg(network.rx_bytes_per_sec) AS rx, avg(network.tx_bytes_per_sec) AS tx, span=10s where index=ai-perf earliest=-10m | fields _time, cpu"
+  },
+  {
+    "id": "ds_ch_decode_emulated",
+    "name": "emulated: Chart: decode (10m, chained)",
+    "query": "| mstats, avg(engine.vllm.prompt_tokens_per_sec) AS prompt_live, avg(engine.vllm.avg_prompt_tokens_per_sec) AS prompt_avg, avg(engine.vllm.per_request_prompt_tps) AS prompt_perreq, avg(engine.vllm.total_prompt_tokens) AS prompt_total, avg(engine.vllm.tokens_per_sec) AS decode_live, avg(engine.vllm.avg_tokens_per_sec) AS decode_avg, avg(engine.vllm.per_request_tps) AS decode_perreq, avg(engine.vllm.total_generation_tokens) AS decode_total, avg(engine.vllm.ttft_ms) AS ttft, avg(engine.vllm.e2e_latency_ms) AS e2e_ms, avg(engine.vllm.queue_time_ms) AS queue, avg(engine.vllm.tpot_ms) AS tpot, avg(engine.vllm.avg_batch_size) AS batch, avg(engine.vllm.req_running) AS active, avg(engine.vllm.req_waiting) AS queued, avg(engine.vllm.total_requests) AS total, avg(engine.vllm.swapped_requests) AS swapped, avg(engine.vllm.preemptions_total) AS preempt, avg(engine.vllm.kv_cache_percent) AS kv, avg(engine.vllm.prefix_cache_hit_rate) AS prefix_hit, avg(engine.vllm.prefix_cache_queries_total) AS prefix_q, avg(engine.vllm.spec_decode_acceptance_rate) AS tar, avg(engine.vllm.spec_decode_accepted_tokens_total) AS accepted, avg(engine.vllm.spec_decode_draft_tokens_total) AS draft, span=10s where index=ai-perf earliest=-10m | fields _time, decode_live, decode_avg, decode_perreq"
+  },
+  {
+    "id": "ds_ch_disk_emulated",
+    "name": "emulated: Chart: disk (10m, chained)",
+    "query": "| mstats, avg(gpu0.utilization_pct) AS util, avg(gpu0.temperature_celsius) AS temp, avg(gpu0.power_watts) AS power, avg(gpu0.memory_used_bytes) AS gpu_mem_used, avg(gpu0.memory_total_bytes) AS gpu_mem_total, avg(cpu.utilization_pct) AS cpu, avg(memory.used_bytes) AS mem_used, avg(memory.available_bytes) AS mem_avail, avg(disk.read_bytes_per_sec) AS disk_r, avg(disk.write_bytes_per_sec) AS disk_w, avg(network.rx_bytes_per_sec) AS rx, avg(network.tx_bytes_per_sec) AS tx, span=10s where index=ai-perf earliest=-10m | fields _time, r, w | eval \"Read (MB/s)\"=round(r/1048576,2), \"Write (MB/s)\"=round(w/1048576,2) | fields - r, w"
+  },
+  {
+    "id": "ds_ch_e2e_emulated",
+    "name": "emulated: Chart: E2E latency (10m, chained)",
+    "query": "| mstats, avg(engine.vllm.prompt_tokens_per_sec) AS prompt_live, avg(engine.vllm.avg_prompt_tokens_per_sec) AS prompt_avg, avg(engine.vllm.per_request_prompt_tps) AS prompt_perreq, avg(engine.vllm.total_prompt_tokens) AS prompt_total, avg(engine.vllm.tokens_per_sec) AS decode_live, avg(engine.vllm.avg_tokens_per_sec) AS decode_avg, avg(engine.vllm.per_request_tps) AS decode_perreq, avg(engine.vllm.total_generation_tokens) AS decode_total, avg(engine.vllm.ttft_ms) AS ttft, avg(engine.vllm.e2e_latency_ms) AS e2e_ms, avg(engine.vllm.queue_time_ms) AS queue, avg(engine.vllm.tpot_ms) AS tpot, avg(engine.vllm.avg_batch_size) AS batch, avg(engine.vllm.req_running) AS active, avg(engine.vllm.req_waiting) AS queued, avg(engine.vllm.total_requests) AS total, avg(engine.vllm.swapped_requests) AS swapped, avg(engine.vllm.preemptions_total) AS preempt, avg(engine.vllm.kv_cache_percent) AS kv, avg(engine.vllm.prefix_cache_hit_rate) AS prefix_hit, avg(engine.vllm.prefix_cache_queries_total) AS prefix_q, avg(engine.vllm.spec_decode_acceptance_rate) AS tar, avg(engine.vllm.spec_decode_accepted_tokens_total) AS accepted, avg(engine.vllm.spec_decode_draft_tokens_total) AS draft, span=10s where index=ai-perf earliest=-10m | fields _time, e2e_ms | eval \"E2E (s)\"=round(e2e_ms/1000,2) | fields - e2e_ms"
+  },
+  {
+    "id": "ds_ch_gpu_mem_emulated",
+    "name": "emulated: Chart: GPU memory (10m, chained)",
+    "query": "| mstats, avg(gpu0.utilization_pct) AS util, avg(gpu0.temperature_celsius) AS temp, avg(gpu0.power_watts) AS power, avg(gpu0.memory_used_bytes) AS gpu_mem_used, avg(gpu0.memory_total_bytes) AS gpu_mem_total, avg(cpu.utilization_pct) AS cpu, avg(memory.used_bytes) AS mem_used, avg(memory.available_bytes) AS mem_avail, avg(disk.read_bytes_per_sec) AS disk_r, avg(disk.write_bytes_per_sec) AS disk_w, avg(network.rx_bytes_per_sec) AS rx, avg(network.tx_bytes_per_sec) AS tx, span=10s where index=ai-perf earliest=-10m | fields _time, mem | eval \"GPU Mem (GB)\"=round(mem/1073741824,2) | fields - mem"
+  },
+  {
+    "id": "ds_ch_gpu_power_emulated",
+    "name": "emulated: Chart: GPU power (10m, chained)",
+    "query": "| mstats, avg(gpu0.utilization_pct) AS util, avg(gpu0.temperature_celsius) AS temp, avg(gpu0.power_watts) AS power, avg(gpu0.memory_used_bytes) AS gpu_mem_used, avg(gpu0.memory_total_bytes) AS gpu_mem_total, avg(cpu.utilization_pct) AS cpu, avg(memory.used_bytes) AS mem_used, avg(memory.available_bytes) AS mem_avail, avg(disk.read_bytes_per_sec) AS disk_r, avg(disk.write_bytes_per_sec) AS disk_w, avg(network.rx_bytes_per_sec) AS rx, avg(network.tx_bytes_per_sec) AS tx, span=10s where index=ai-perf earliest=-10m | fields _time, power"
+  },
+  {
+    "id": "ds_ch_gpu_temp_emulated",
+    "name": "emulated: Chart: GPU temp (10m, chained)",
+    "query": "| mstats, avg(gpu0.utilization_pct) AS util, avg(gpu0.temperature_celsius) AS temp, avg(gpu0.power_watts) AS power, avg(gpu0.memory_used_bytes) AS gpu_mem_used, avg(gpu0.memory_total_bytes) AS gpu_mem_total, avg(cpu.utilization_pct) AS cpu, avg(memory.used_bytes) AS mem_used, avg(memory.available_bytes) AS mem_avail, avg(disk.read_bytes_per_sec) AS disk_r, avg(disk.write_bytes_per_sec) AS disk_w, avg(network.rx_bytes_per_sec) AS rx, avg(network.tx_bytes_per_sec) AS tx, span=10s where index=ai-perf earliest=-10m | fields _time, temp"
+  },
+  {
+    "id": "ds_ch_gpu_util_emulated",
+    "name": "emulated: Chart: GPU util (10m, chained)",
+    "query": "| mstats, avg(gpu0.utilization_pct) AS util, avg(gpu0.temperature_celsius) AS temp, avg(gpu0.power_watts) AS power, avg(gpu0.memory_used_bytes) AS gpu_mem_used, avg(gpu0.memory_total_bytes) AS gpu_mem_total, avg(cpu.utilization_pct) AS cpu, avg(memory.used_bytes) AS mem_used, avg(memory.available_bytes) AS mem_avail, avg(disk.read_bytes_per_sec) AS disk_r, avg(disk.write_bytes_per_sec) AS disk_w, avg(network.rx_bytes_per_sec) AS rx, avg(network.tx_bytes_per_sec) AS tx, span=10s where index=ai-perf earliest=-10m | fields _time, util"
+  },
+  {
+    "id": "ds_ch_latency_emulated",
+    "name": "emulated: Chart: latency (10m, chained)",
+    "query": "| mstats, avg(engine.vllm.prompt_tokens_per_sec) AS prompt_live, avg(engine.vllm.avg_prompt_tokens_per_sec) AS prompt_avg, avg(engine.vllm.per_request_prompt_tps) AS prompt_perreq, avg(engine.vllm.total_prompt_tokens) AS prompt_total, avg(engine.vllm.tokens_per_sec) AS decode_live, avg(engine.vllm.avg_tokens_per_sec) AS decode_avg, avg(engine.vllm.per_request_tps) AS decode_perreq, avg(engine.vllm.total_generation_tokens) AS decode_total, avg(engine.vllm.ttft_ms) AS ttft, avg(engine.vllm.e2e_latency_ms) AS e2e_ms, avg(engine.vllm.queue_time_ms) AS queue, avg(engine.vllm.tpot_ms) AS tpot, avg(engine.vllm.avg_batch_size) AS batch, avg(engine.vllm.req_running) AS active, avg(engine.vllm.req_waiting) AS queued, avg(engine.vllm.total_requests) AS total, avg(engine.vllm.swapped_requests) AS swapped, avg(engine.vllm.preemptions_total) AS preempt, avg(engine.vllm.kv_cache_percent) AS kv, avg(engine.vllm.prefix_cache_hit_rate) AS prefix_hit, avg(engine.vllm.prefix_cache_queries_total) AS prefix_q, avg(engine.vllm.spec_decode_acceptance_rate) AS tar, avg(engine.vllm.spec_decode_accepted_tokens_total) AS accepted, avg(engine.vllm.spec_decode_draft_tokens_total) AS draft, span=10s where index=ai-perf earliest=-10m | fields _time, ttft, queue, tpot"
+  },
+  {
+    "id": "ds_ch_mem_emulated",
+    "name": "emulated: Chart: memory (10m, chained)",
+    "query": "| mstats, avg(gpu0.utilization_pct) AS util, avg(gpu0.temperature_celsius) AS temp, avg(gpu0.power_watts) AS power, avg(gpu0.memory_used_bytes) AS gpu_mem_used, avg(gpu0.memory_total_bytes) AS gpu_mem_total, avg(cpu.utilization_pct) AS cpu, avg(memory.used_bytes) AS mem_used, avg(memory.available_bytes) AS mem_avail, avg(disk.read_bytes_per_sec) AS disk_r, avg(disk.write_bytes_per_sec) AS disk_w, avg(network.rx_bytes_per_sec) AS rx, avg(network.tx_bytes_per_sec) AS tx, span=10s where index=ai-perf earliest=-10m | fields _time, used, avail | eval \"Used (GB)\"=round(used/1073741824,2), \"Avail (GB)\"=round(avail/1073741824,2) | fields - used, avail"
+  },
+  {
+    "id": "ds_ch_net_emulated",
+    "name": "emulated: Chart: network (10m, chained)",
+    "query": "| mstats, avg(gpu0.utilization_pct) AS util, avg(gpu0.temperature_celsius) AS temp, avg(gpu0.power_watts) AS power, avg(gpu0.memory_used_bytes) AS gpu_mem_used, avg(gpu0.memory_total_bytes) AS gpu_mem_total, avg(cpu.utilization_pct) AS cpu, avg(memory.used_bytes) AS mem_used, avg(memory.available_bytes) AS mem_avail, avg(disk.read_bytes_per_sec) AS disk_r, avg(disk.write_bytes_per_sec) AS disk_w, avg(network.rx_bytes_per_sec) AS rx, avg(network.tx_bytes_per_sec) AS tx, span=10s where index=ai-perf earliest=-10m | fields _time, rx, tx | eval \"RX (MB/s)\"=round(rx/1048576,2), \"TX (MB/s)\"=round(tx/1048576,2) | fields - rx, tx"
+  },
+  {
+    "id": "ds_ch_prefill_emulated",
+    "name": "emulated: Chart: prefill (10m, chained)",
+    "query": "| mstats, avg(engine.vllm.prompt_tokens_per_sec) AS prompt_live, avg(engine.vllm.avg_prompt_tokens_per_sec) AS prompt_avg, avg(engine.vllm.per_request_prompt_tps) AS prompt_perreq, avg(engine.vllm.total_prompt_tokens) AS prompt_total, avg(engine.vllm.tokens_per_sec) AS decode_live, avg(engine.vllm.avg_tokens_per_sec) AS decode_avg, avg(engine.vllm.per_request_tps) AS decode_perreq, avg(engine.vllm.total_generation_tokens) AS decode_total, avg(engine.vllm.ttft_ms) AS ttft, avg(engine.vllm.e2e_latency_ms) AS e2e_ms, avg(engine.vllm.queue_time_ms) AS queue, avg(engine.vllm.tpot_ms) AS tpot, avg(engine.vllm.avg_batch_size) AS batch, avg(engine.vllm.req_running) AS active, avg(engine.vllm.req_waiting) AS queued, avg(engine.vllm.total_requests) AS total, avg(engine.vllm.swapped_requests) AS swapped, avg(engine.vllm.preemptions_total) AS preempt, avg(engine.vllm.kv_cache_percent) AS kv, avg(engine.vllm.prefix_cache_hit_rate) AS prefix_hit, avg(engine.vllm.prefix_cache_queries_total) AS prefix_q, avg(engine.vllm.spec_decode_acceptance_rate) AS tar, avg(engine.vllm.spec_decode_accepted_tokens_total) AS accepted, avg(engine.vllm.spec_decode_draft_tokens_total) AS draft, span=10s where index=ai-perf earliest=-10m | fields _time, prompt_live, prompt_avg, prompt_perreq"
+  },
+  {
+    "id": "ds_ch_requests_emulated",
+    "name": "emulated: Chart: requests (10m, chained)",
+    "query": "| mstats, avg(engine.vllm.prompt_tokens_per_sec) AS prompt_live, avg(engine.vllm.avg_prompt_tokens_per_sec) AS prompt_avg, avg(engine.vllm.per_request_prompt_tps) AS prompt_perreq, avg(engine.vllm.total_prompt_tokens) AS prompt_total, avg(engine.vllm.tokens_per_sec) AS decode_live, avg(engine.vllm.avg_tokens_per_sec) AS decode_avg, avg(engine.vllm.per_request_tps) AS decode_perreq, avg(engine.vllm.total_generation_tokens) AS decode_total, avg(engine.vllm.ttft_ms) AS ttft, avg(engine.vllm.e2e_latency_ms) AS e2e_ms, avg(engine.vllm.queue_time_ms) AS queue, avg(engine.vllm.tpot_ms) AS tpot, avg(engine.vllm.avg_batch_size) AS batch, avg(engine.vllm.req_running) AS active, avg(engine.vllm.req_waiting) AS queued, avg(engine.vllm.total_requests) AS total, avg(engine.vllm.swapped_requests) AS swapped, avg(engine.vllm.preemptions_total) AS preempt, avg(engine.vllm.kv_cache_percent) AS kv, avg(engine.vllm.prefix_cache_hit_rate) AS prefix_hit, avg(engine.vllm.prefix_cache_queries_total) AS prefix_q, avg(engine.vllm.spec_decode_acceptance_rate) AS tar, avg(engine.vllm.spec_decode_accepted_tokens_total) AS accepted, avg(engine.vllm.spec_decode_draft_tokens_total) AS draft, span=10s where index=ai-perf earliest=-10m | fields _time, active, queued, total"
+  },
+  {
+    "id": "ds_sv_engine_emulated",
+    "name": "emulated: Engine single values (chained, 10m avg)",
+    "query": "| mstats, avg(engine.vllm.prompt_tokens_per_sec) AS prompt_live, avg(engine.vllm.avg_prompt_tokens_per_sec) AS prompt_avg, avg(engine.vllm.per_request_prompt_tps) AS prompt_perreq, avg(engine.vllm.total_prompt_tokens) AS prompt_total, avg(engine.vllm.tokens_per_sec) AS decode_live, avg(engine.vllm.avg_tokens_per_sec) AS decode_avg, avg(engine.vllm.per_request_tps) AS decode_perreq, avg(engine.vllm.total_generation_tokens) AS decode_total, avg(engine.vllm.ttft_ms) AS ttft, avg(engine.vllm.e2e_latency_ms) AS e2e_ms, avg(engine.vllm.queue_time_ms) AS queue, avg(engine.vllm.tpot_ms) AS tpot, avg(engine.vllm.avg_batch_size) AS batch, avg(engine.vllm.req_running) AS active, avg(engine.vllm.req_waiting) AS queued, avg(engine.vllm.total_requests) AS total, avg(engine.vllm.swapped_requests) AS swapped, avg(engine.vllm.preemptions_total) AS preempt, avg(engine.vllm.kv_cache_percent) AS kv, avg(engine.vllm.prefix_cache_hit_rate) AS prefix_hit, avg(engine.vllm.prefix_cache_queries_total) AS prefix_q, avg(engine.vllm.spec_decode_acceptance_rate) AS tar, avg(engine.vllm.spec_decode_accepted_tokens_total) AS accepted, avg(engine.vllm.spec_decode_draft_tokens_total) AS draft, span=10s where index=ai-perf earliest=-10m | stats avg(prompt_live) AS prompt_live, avg(prompt_avg) AS prompt_avg, avg(prompt_perreq) AS prompt_perreq, avg(prompt_total) AS prompt_total, avg(decode_live) AS decode_live, avg(decode_avg) AS decode_avg, avg(decode_perreq) AS decode_perreq, avg(decode_total) AS decode_total, avg(ttft) AS ttft, avg(e2e_ms) AS e2e, avg(queue) AS queue, avg(tpot) AS tpot, avg(batch) AS batch, avg(active) AS active, avg(queued) AS queued, avg(total) AS total, avg(swapped) AS swapped, avg(preempt) AS preempt, avg(kv) AS kv, avg(prefix_hit) AS prefix_hit, avg(prefix_q) AS prefix_q, avg(tar) AS tar, avg(accepted) AS accepted, avg(draft) AS draft"
+  },
+  {
+    "id": "ds_sv_hw_emulated",
+    "name": "emulated: Hardware single values (chained, 10m avg)",
+    "query": "| mstats, avg(gpu0.utilization_pct) AS util, avg(gpu0.temperature_celsius) AS temp, avg(gpu0.power_watts) AS power, avg(gpu0.memory_used_bytes) AS gpu_mem_used, avg(gpu0.memory_total_bytes) AS gpu_mem_total, avg(cpu.utilization_pct) AS cpu, avg(memory.used_bytes) AS mem_used, avg(memory.available_bytes) AS mem_avail, avg(disk.read_bytes_per_sec) AS disk_r, avg(disk.write_bytes_per_sec) AS disk_w, avg(network.rx_bytes_per_sec) AS rx, avg(network.tx_bytes_per_sec) AS tx, span=10s where index=ai-perf earliest=-10m | stats avg(util) AS util, avg(temp) AS temp, avg(power) AS power, avg(gpu_mem_used) AS mem_used, avg(gpu_mem_total) AS mem_total, avg(cpu) AS cpu, avg(mem_used) AS mem_used_sys, avg(mem_avail) AS mem_avail, avg(disk_r) AS r, avg(disk_w) AS w, avg(rx) AS rx, avg(tx) AS tx | eval mem_used_gb=round(mem_used/1073741824,1), mem_total_gb=round(mem_total/1073741824,1), used_gb=round(mem_used_sys/1073741824,1), avail_gb=round(mem_avail/1073741824,1), r_mbs=round(r/1048576,1), w_mbs=round(w/1048576,1), rx_mbs=round(rx/1048576,2), tx_mbs=round(tx/1048576,2)"
+  },
+  {
+    "id": "ds_events",
+    "name": "GPU events (24h)",
+    "query": "| search index=main sourcetype=spark_dashboard_gpu_event earliest=-1h | head 15"
+  },
+  {
+    "id": "ds_sv_feed",
+    "name": "vLLM feed status",
+    "query": "| mstats count(engine.vllm.tokens_per_sec) AS c where index=ai-perf earliest=-3m | eval status=if(c>0,\"live\",\"down\")"
+  },
+  {
+    "id": "ds_sv_hec",
+    "name": "HEC export status",
+    "query": "| mstats avg(spark_dashboard.connectivity.test) AS c where index=ai-perf earliest=-5m | eval status=if(isnull(c),\"unconfigured\",if(c>=1,\"live\",\"down\"))"
+  }
+]

@@ -72,7 +72,15 @@ here — note the correct file name is `indexes.conf`). This section only applie
 if the exporter is in **metric-events** mode; in **plain-events** mode
 (Settings → Export → Metric samples) the samples land in an ordinary event
 index instead — the `main` the GPU events already use is enough, and
-searching them is a plain `stats` over fields like `gpu0_utilization_pct`:
+searching them is a plain `stats` over fields like `gpu0_utilization_pct`.
+
+That last claim is verified, not assumed: on Splunk 10.4 a sample written in
+plain-events mode was searchable as `gpu0_utilization_pct>=0` and aggregated
+with `avg()` under `sourcetype=spark_dashboard` **with no `props.conf` entry for
+that sourcetype at all** — HEC auto-extracts the keys of a JSON-object event.
+Field names are flattened (`.` → `_`) precisely so no SPL quoting is ever
+needed. If a panel over such an index ever renders empty while `_raw` clearly
+holds the names, `KV_MODE = json` for the sourcetype is the fix.
 
 ```ini
 [ai-perf]

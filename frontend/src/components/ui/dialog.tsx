@@ -33,21 +33,50 @@ function DialogOverlay({
     />
   )
 }
-
 function DialogContent({
   className,
+  children,
   ...props
 }: DialogPrimitive.Popup.Props) {
   return (
     <DialogPortal>
+      {/* The backdrop belongs in the same portal as the popup, and it is the
+          popup's sibling rather than its child: nested inside, it would dim the
+          dialog it is supposed to sit behind. Outside-click dismissal is the
+          Root's own behaviour — this is the visual half, plus the scroll trap
+          an operator expects from a panel this tall. */}
+      <DialogOverlay />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 w-full max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-lg border border-white/10 bg-[#101013] p-5 shadow-xl outline-none",
+          // `max-h` + `overflow-y-auto` is what keeps a long pane (four engines
+          // with a key field each) inside the window. A dialog that grows past
+          // the viewport loses its own close button off the top of the screen.
+          'fixed top-1/2 left-1/2 z-50 flex max-h-[86vh] w-full max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col overflow-y-auto rounded-lg border border-white/10 bg-[#101013] p-5 shadow-xl outline-none',
           className
         )}
         {...props}
-      />
+      >
+        {children}
+        <DialogClose
+          aria-label="Close"
+          className="absolute top-3.5 right-3.5 rounded-md p-1.5 text-zinc-500 outline-none transition-colors hover:bg-white/[0.07] hover:text-zinc-100 focus-visible:ring-1 focus-visible:ring-white/30"
+        >
+          {/* Drawn here rather than pulled from an icon package: two strokes is
+              the whole mark, and a dependency for it would be the larger diff. */}
+          <svg
+            viewBox="0 0 20 20"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            aria-hidden="true"
+            className="h-4 w-4"
+          >
+            <path d="M5 5l10 10M15 5L5 15" />
+          </svg>
+        </DialogClose>
+      </DialogPrimitive.Popup>
     </DialogPortal>
   )
 }
@@ -56,7 +85,12 @@ function DialogHeader({ className, ...props }: React.HTMLAttributes<HTMLDivEleme
   return (
     <div
       data-slot="dialog-header"
-      className={cn("mb-4 flex flex-col gap-1", className)}
+      // Sticky, because the popup is the scroll container: the title and the
+      // close button have to stay reachable however far a pane scrolls.
+      className={cn(
+        'sticky top-0 z-10 -mx-1 mb-4 flex flex-col gap-1 bg-[#101013] px-1 pb-2 pt-0.5',
+        className
+      )}
       {...props}
     />
   )

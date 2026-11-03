@@ -1,7 +1,7 @@
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRef, Query, State};
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::Router;
 use rust_embed::Embed;
 use std::path::PathBuf;
@@ -10,6 +10,7 @@ use tokio::sync::broadcast;
 use tower_http::cors::CorsLayer;
 
 use crate::config_store::{ConfigStore, MAX_DOCUMENT_BYTES};
+use crate::engines::endpoints::{self, SharedAdoptedEndpoints};
 use crate::engines::keys::{self, SharedEngineKeys};
 use crate::hec::{self, SharedExportStatus, SharedHecConfig};
 use crate::sinks::{self, SharedLocalStatus, SharedSinksConfig, SinkPaths};
@@ -42,6 +43,17 @@ pub struct AppState {
     /// Path to the host-wide engine key file — the sibling of `hec_path`, and
     /// the only place those tokens are stored.
     pub engine_keys_path: PathBuf,
+    /// Endpoints the operator adopted for monitoring (engine base URL → type).
+    /// The mirror of `<state-dir>/engine-endpoints.json`, read by the collector
+    /// every detection tick, so adopting an engine needs no restart.
+    pub engine_endpoints: SharedAdoptedEndpoints,
+    /// Path to that host-wide file. Holds no credential, but it is 0600 like the
+    /// key file: internal hosts and ports are not a public list.
+    pub engine_endpoints_path: PathBuf,
+    /// Opt-in LAN discovery: what is enabled, what to look at, and what the last
+    /// sweep saw. `<state-dir>/engine-discovery.json`, host-wide like the key and
+    /// endpoint files, because an internal host list is not per-dashboard state.
+    pub discovery: std::sync::Arc<crate::engines::lanscan::DiscoveryState>,
     /// Path to the shared HEC configuration file. Every instance on the host
     /// reads and writes this same file, so the HEC target is configured once,
     /// independent of each instance's per-instance dashboard document.
@@ -93,6 +105,13 @@ pub fn create_router(state: AppState) -> Router {
         .route("/history/metrics", get(get_history_metrics))
         // Engine key verification: one probe per click, never on a timer.
         .route("/engine-key/test", post(test_engine_key))
+        // LAN discovery (opt-in): what is enabled, what to look at, and what the
+        // last sweep saw. The config route is the only way discovery starts
+        // looking at a network at all — there is no default target and nothing
+        // is scanned until an operator names one here.
+        .route("/discovery", get(get_discovery))
+        .route("/discovery/config", put(put_discovery_config))
+        .route("/discovery/scan", post(start_discovery_scan))
         // Read once by the header badge. Plain text, like `/healthz` —
         // the version is the whole response.
         .route("/version", get(get_version))
@@ -165,10 +184,13 @@ async fn get_dashboard(State(state): State<AppState>) -> impl IntoResponse {
                 }
                 None => hec::strip_hec_from_document(&document).unwrap_or(document),
             };
-            // Same treatment for the engine API keys: the settings dialog sees
-            // which endpoints hold a key, masked, and can never read one back.
+            // Same treatment for the engine endpoints: the settings dialog sees
+            // which endpoints hold a key (masked, never readable back) and which
+            // the operator adopted for monitoring. One section, both halves.
             let engine_keys = state.engine_keys.read().await.clone();
-            let body = keys::project_keys_into_document(&body, &engine_keys).unwrap_or(body);
+            let adopted = state.engine_endpoints.read().await.clone();
+            let body = endpoints::project_engines_into_document(&body, &engine_keys, &adopted)
+                .unwrap_or(body);
             // And a third time for the local sinks: which are on and how long
             // they keep data, projected from `sinks.json`. Nothing to mask here,
             // and the caps are deliberately absent — they are flags, not
@@ -286,6 +308,29 @@ async fn put_dashboard(State(state): State<AppState>, body: Bytes) -> impl IntoR
         *state.engine_keys.write().await = new_keys;
     }
 
+    // The adopted endpoints follow the same rule as the keys — the document
+    // carries them, the file stores them, the stored document keeps layout —
+    // and for the same reason: the collector reads the warm view on its
+    // detection tick, so adopting an engine on another host starts polling it
+    // within seconds. An entry with no `engine_type` is only a key holder, so
+    // dropping the type is what stops monitoring an endpoint.
+    let new_adopted = endpoints::endpoints_from_document(&with_keys).unwrap_or_default();
+    let stored_adopted = state.engine_endpoints.read().await.clone();
+    if new_adopted != stored_adopted {
+        let written = if new_adopted.is_empty() {
+            endpoints::clear_adopted(&state.engine_endpoints_path).await
+        } else {
+            endpoints::save_adopted(&state.engine_endpoints_path, &new_adopted).await
+        };
+        if let Err(err) = written {
+            tracing::warn!(
+                "writing the adopted endpoint file {} failed: {err}",
+                state.engine_endpoints_path.display()
+            );
+        }
+        *state.engine_endpoints.write().await = new_adopted;
+    }
+
     // The local sinks are the third instance of the same rule: the document
     // carries the section, `sinks.json` stores it, and what lands on disk is
     // layout. Absent means both sinks off — which is what a dialog that turned
@@ -302,7 +347,7 @@ async fn put_dashboard(State(state): State<AppState>, body: Bytes) -> impl IntoR
     *state.sinks_config.write().await = sinks;
 
     let without_hec = hec::strip_hec_from_document(&with_keys).unwrap_or_else(|| with_keys.clone());
-    let bytes = keys::strip_keys_from_document(&without_hec).unwrap_or(without_hec);
+    let bytes = endpoints::strip_engines_from_document(&without_hec).unwrap_or(without_hec);
     let bytes = sinks::strip_sinks_from_document(&bytes).unwrap_or(bytes);
 
     match state.config.store(&bytes).await {
@@ -333,6 +378,12 @@ async fn delete_dashboard(State(state): State<AppState>) -> impl IntoResponse {
             if let Some(loaded) = keys::load_shared_keys(&state.engine_keys_path).await {
                 *state.engine_keys.write().await = loaded;
             }
+            // Adopted endpoints are host-wide for the same reason, so resetting
+            // this instance's layout keeps the engines the operator chose.
+            *state.engine_endpoints.write().await =
+                endpoints::load_adopted(&state.engine_endpoints_path)
+                    .await
+                    .unwrap_or_default();
             no_content(&state)
         }
         Err(err) => {
@@ -551,6 +602,104 @@ fn read_only_headers(state: &AppState) -> [(axum::http::HeaderName, String); 1] 
     )]
 }
 
+/// What `GET /api/discovery` answers: config plus the last sweep's findings.
+/// Read-only, and it triggers nothing — the periodic sweep is the only thing
+/// that probes a network on a timer, and only while an operator has enabled it.
+async fn get_discovery(State(state): State<AppState>) -> axum::Json<serde_json::Value> {
+    axum::Json(state.discovery.snapshot().await)
+}
+
+/// Set the switch and the target list.
+///
+/// The targets are validated before anything is written: a target that cannot be
+/// read is answered with `400` and the offending strings, because a target that
+/// silently fails to parse is indistinguishable from a network with nothing on
+/// it. Nothing here probes anything; enabling discovery only schedules the next
+/// sweep, and `Scan now` is the one explicit request to go looking.
+async fn put_discovery_config(State(state): State<AppState>, body: Bytes) -> impl IntoResponse {
+    #[derive(serde::Deserialize)]
+    struct Request {
+        #[serde(default)]
+        enabled: bool,
+        #[serde(default)]
+        targets: Vec<String>,
+    }
+
+    if state.config.is_read_only() {
+        return read_only_response(&state);
+    }
+
+    let Ok(request) = serde_json::from_slice::<Request>(&body) else {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            "expected {enabled, targets}",
+        )
+            .into_response();
+    };
+
+    let targets: Vec<String> = request
+        .targets
+        .iter()
+        .map(|target| target.trim())
+        .filter(|target| !target.is_empty())
+        .map(str::to_string)
+        .collect();
+    let (_, errors) = crate::engines::lanscan::expand_targets(&targets);
+    if !errors.is_empty() {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({
+                "errors": errors.iter().map(|(target, error)| {
+                    serde_json::json!({ "target": target, "error": error })
+                }).collect::<Vec<_>>(),
+            })),
+        )
+            .into_response();
+    }
+
+    let config = crate::engines::lanscan::DiscoveryConfig {
+        enabled: request.enabled,
+        targets,
+    };
+    if let Err(err) =
+        crate::engines::lanscan::save_config(&state.discovery.config_path, &config).await
+    {
+        tracing::warn!(
+            "writing {} failed: {err}",
+            state.discovery.config_path.display()
+        );
+    }
+    *state.discovery.config.write().await = config.clone();
+    tracing::info!(
+        enabled = config.enabled,
+        targets = config.targets.len(),
+        "discovery configuration saved"
+    );
+    // Turning it on should show something, not wait out the interval.
+    if config.enabled {
+        state.discovery.request_scan();
+    }
+    axum::Json(state.discovery.snapshot().await).into_response()
+}
+
+/// Ask for a sweep now. One click, one sweep — and while discovery is off this
+/// reports that rather than scanning anyway, so the switch is the only control.
+async fn start_discovery_scan(State(state): State<AppState>) -> impl IntoResponse {
+    if state.config.is_read_only() {
+        return read_only_response(&state);
+    }
+    let enabled = state.discovery.config.read().await.enabled;
+    if !enabled {
+        return axum::Json(serde_json::json!({
+            "started": false,
+            "reason": "discovery is off; enable it and name at least one target",
+        }))
+        .into_response();
+    }
+    state.discovery.request_scan();
+    axum::Json(serde_json::json!({ "started": true })).into_response()
+}
+
 async fn static_handler(uri: axum::http::Uri) -> impl IntoResponse {
     let mut path = uri.path().trim_start_matches('/');
 
@@ -606,6 +755,12 @@ mod tests {
             hec_config: Arc::new(RwLock::new(None)),
             engine_keys: Arc::new(RwLock::new(EngineKeys::new())),
             engine_keys_path: state_dir.join("engine-keys.json"),
+            engine_endpoints: Arc::new(RwLock::new(endpoints::AdoptedEndpoints::new())),
+            engine_endpoints_path: state_dir.join("engine-endpoints.json"),
+            discovery: crate::engines::lanscan::DiscoveryState::new(
+                crate::engines::lanscan::DiscoveryConfig::default(),
+                state_dir.join("engine-discovery.json"),
+            ),
             hec_path: state_dir.join("hec.json"),
             hec_insecure: false,
             export_status: Arc::new(Mutex::new(ExportStatus::disabled())),
@@ -1115,6 +1270,102 @@ mod tests {
     }
 
     /// Adopting an endpoint is the same document transport carrying a second
+    /// fact: the entry names an engine type. That lands in
+    /// `<state-dir>/engine-endpoints.json` — the file the collector reads — and
+    /// the stored document still keeps layout only. A type and a key on one
+    /// endpoint stay one entry, and a key with no type is not an adoption.
+    #[tokio::test]
+    async fn an_adopted_endpoint_lands_in_its_own_file_and_the_type_unadopts_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = spawn(dir.path()).await;
+        let client = reqwest::Client::new();
+        let endpoint_file = dir.path().join("engine-endpoints.json");
+
+        let adopt = r#"{"version":6,"pages":[],"engines":{"endpoints":[{"endpoint":"http://192.168.1.202:8080","api_key":"","engine_type":"Vllm"},{"endpoint":"http://127.0.0.1:18500","api_key":"key-without-a-type"}]}}"#;
+        let put = client
+            .put(format!("{base}/api/dashboard"))
+            .body(adopt)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put.status(), reqwest::StatusCode::NO_CONTENT);
+
+        // What the collector dials, and nothing else: the key holder has no
+        // type, so it is not an engine to poll.
+        let adopted: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&endpoint_file).unwrap()).unwrap();
+        assert_eq!(adopted["http://192.168.1.202:8080"], "Vllm");
+        assert!(
+            adopted.get("http://127.0.0.1:18500").is_none(),
+            "a row that only holds a key is not an adoption: {adopted}"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&endpoint_file)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "internal hosts, not a public list");
+        }
+
+        // The stored document keeps neither the section nor the type.
+        let stored_on_disk = std::fs::read_to_string(dir.path().join("dashboards.json")).unwrap();
+        assert!(!stored_on_disk.contains("engines"), "{stored_on_disk}");
+        assert!(!stored_on_disk.contains("Vllm"), "{stored_on_disk}");
+
+        // Served back for the dialog: one entry per endpoint, its key masked,
+        // its type where it was adopted. Sorted by endpoint, so the key holder
+        // (127.0.0.1) comes first.
+        let value: serde_json::Value = reqwest::get(format!("{base}/api/dashboard"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let entries = value["engines"]["endpoints"].as_array().unwrap();
+        assert_eq!(entries.len(), 2, "{value}");
+        assert_eq!(entries[0]["api_key"], "…type");
+        assert!(entries[0]["engine_type"].is_null(), "{}", entries[0]);
+        assert_eq!(entries[1]["endpoint"], "http://192.168.1.202:8080");
+        assert_eq!(entries[1]["engine_type"], "Vllm");
+        assert_eq!(entries[1]["api_key"], "");
+
+        // Un-adopting is dropping the type, and it must not revoke the key that
+        // shares the section with it — which is why the discriminator is the
+        // type on the entry rather than the entry's presence.
+        let unadopt = r#"{"version":6,"pages":[],"engines":{"endpoints":[{"endpoint":"http://127.0.0.1:18500","api_key":"…type"}]}}"#;
+        client
+            .put(format!("{base}/api/dashboard"))
+            .body(unadopt)
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            !endpoint_file.exists(),
+            "the endpoint file outlived the adoptions that own it"
+        );
+        let key_file = std::fs::read_to_string(dir.path().join("engine-keys.json")).unwrap();
+        assert!(
+            key_file.contains("key-without-a-type"),
+            "un-adopting revoked a key: {key_file}"
+        );
+
+        // A reset of this instance's layout keeps the host-wide adoption, the
+        // same rule the keys follow.
+        client
+            .put(format!("{base}/api/dashboard"))
+            .body(adopt)
+            .send()
+            .await
+            .unwrap();
+        client
+            .delete(format!("{base}/api/dashboard"))
+            .send()
+            .await
+            .unwrap();
+        assert!(endpoint_file.exists(), "a layout reset dropped the engines");
+    }
 
     #[tokio::test]
     async fn the_stored_hec_token_is_masked_on_read_and_kept_on_empty_save() {
@@ -1388,5 +1639,97 @@ mod tests {
             .unwrap();
 
         assert_eq!(resp.status(), reqwest::StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[tokio::test]
+    async fn discovery_is_off_with_no_targets_and_no_findings() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = spawn(dir.path()).await;
+
+        let body: serde_json::Value = reqwest::get(format!("{base}/api/discovery"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        // The default has to be "nothing is being looked at": a fresh install
+        // that guessed the local subnet would be scanning before anyone agreed.
+        assert_eq!(body["enabled"], false);
+        assert_eq!(body["targets"], serde_json::json!([]));
+        assert_eq!(body["findings"], serde_json::json!([]));
+        assert_eq!(body["scanning"], false);
+    }
+
+    #[tokio::test]
+    async fn a_target_that_cannot_be_read_is_refused_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = spawn(dir.path()).await;
+
+        let resp = reqwest::Client::new()
+            .put(format!("{base}/api/discovery/config"))
+            .json(&serde_json::json!({
+                "enabled": true,
+                "targets": ["10.0.0.0/8", "not a target", "192.168.1.202:8080"],
+            }))
+            .send()
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        let named: Vec<&str> = body["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["target"].as_str().unwrap())
+            .collect();
+        assert_eq!(named, vec!["10.0.0.0/8", "not a target"]);
+        // Nothing was stored, so the previous (off) state survives a bad save
+        // rather than half-applying a target list nobody validated.
+        assert!(!dir.path().join("engine-discovery.json").exists());
+    }
+
+    #[tokio::test]
+    async fn a_valid_target_list_is_stored_for_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = spawn(dir.path()).await;
+
+        let resp = reqwest::Client::new()
+            .put(format!("{base}/api/discovery/config"))
+            .json(&serde_json::json!({"enabled": true, "targets": ["  ", "192.168.1.0/24"]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        let stored: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join("engine-discovery.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stored["enabled"], true);
+        // The blank entry is dropped rather than dialled as an empty host.
+        assert_eq!(stored["targets"], serde_json::json!(["192.168.1.0/24"]));
+    }
+
+    #[tokio::test]
+    async fn a_scan_request_does_nothing_while_discovery_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = spawn(dir.path()).await;
+
+        let body: serde_json::Value = reqwest::Client::new()
+            .post(format!("{base}/api/discovery/scan"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        // The switch is the only control: a request cannot start a sweep on its
+        // own, which is what keeps an unauthenticated dashboard from becoming a
+        // scanner at someone else's suggestion.
+        assert_eq!(body["started"], false);
+        assert!(body["reason"].as_str().unwrap().contains("off"));
     }
 }

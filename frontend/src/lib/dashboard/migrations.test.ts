@@ -205,6 +205,48 @@ const MIGRATION_FIXTURES: MigrationFixture[] = [
       expect(document.pages[0].panels[0].type).toBe('gpu-utilization')
     },
   },
+  {
+    name: 'a v5 document, from before an endpoint could be monitored',
+    // As the v5 build wrote it: an `engines` entry holding a key and nothing
+    // else. The migration must carry it forward unchanged — an absent
+    // `engine_type` is the key-only state, and inventing a type here would put
+    // the operator's dashboard into polling an engine they never chose.
+    stored: {
+      version: 5,
+      pages: [
+        {
+          id: 'overview',
+          name: 'Overview',
+          panels: [
+            {
+              id: 'eng',
+              type: 'engine-status',
+              geometry: { x: 0, y: 0, w: 3, h: 3 },
+              binding: { kind: 'follow' },
+              window: '5m',
+            },
+          ],
+        },
+      ],
+      engines: {
+        endpoints: [
+          { endpoint: 'http://127.0.0.1:18500', api_key: '…b7c2' },
+          { endpoint: 'http://192.168.1.202:8080', api_key: '' },
+        ],
+      },
+    },
+    from: 5,
+    expect: (document) => {
+      expect(document.version).toBe(DASHBOARD_SCHEMA_VERSION)
+      expect(document.engines).toEqual({
+        endpoints: [
+          { endpoint: 'http://127.0.0.1:18500', api_key: '…b7c2' },
+          { endpoint: 'http://192.168.1.202:8080', api_key: '' },
+        ],
+      })
+      expect(document.engines?.endpoints[1].engine_type).toBeUndefined()
+    },
+  },
 ]
 
 /** A stand-in migration, so the runner's chaining is covered before there is a real one. */

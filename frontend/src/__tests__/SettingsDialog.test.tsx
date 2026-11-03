@@ -55,12 +55,15 @@ beforeEach(() => {
 describe('SettingsDialog', () => {
   it('shows the engines pane by default and switches to export on demand', async () => {
     renderDialog()
-    expect(screen.getByText('Engine API keys')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Engines', level: 2 })).toBeInTheDocument()
     expect(screen.queryByText(/HEC token/i)).not.toBeInTheDocument()
 
+    // The nav item's accessible name now carries the live status beside the
+    // label ("Splunk HEC on"), which is what the nav is for — so match the label
+    // rather than the whole name.
     await userEvent.click(screen.getByRole('button', { name: /^Splunk HEC/ }))
     expect(screen.getByLabelText(/HEC URL/i)).toBeInTheDocument()
-    expect(screen.queryByText('Engine API keys')).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Engines', level: 2 })).not.toBeInTheDocument()
   })
 
   it('labels the key it found on its own, so it is not read as operator config', async () => {
@@ -146,5 +149,45 @@ describe('SettingsDialog', () => {
     expect(screen.getByText('http://10.0.0.9:8000')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(save).toHaveBeenCalled())
+  })
+
+  it('closes from the X in the corner, not only from Escape or the overlay', async () => {
+    // The complaint this answers: a dialog with no visible way out. Escape and an
+    // outside click are both invisible affordances on a panel this tall.
+    const onOpenChange = vi.fn()
+    renderDialog({ onOpenChange })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    // base-ui hands the root the reason as extra arguments; the first is the
+    // state it wants, which is the only half this dialog owns.
+    expect(onOpenChange.mock.calls[0]?.[0]).toBe(false)
+  })
+
+  it('says on the nav which section is unhappy before it is opened', () => {
+    // One running engine starved of a key: the amber has to be readable in the
+    // nav, or the operator opens every pane to find the one broken thing.
+    snapshot.current = { engines: [engine()] } as unknown as MetricsSnapshot
+    renderDialog()
+
+    expect(screen.getByText('1/1 running, 1 needs a key')).toBeInTheDocument()
+    // Two sections report their status from the server (HEC and discovery), so
+    // both read "checking…" until the first poll lands; only local logging is
+    // answerable from the document and says "off" on the first paint.
+    expect(screen.getAllByText('checking…')).toHaveLength(2)
+    expect(screen.getAllByText('off')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: /^Engines/ })).toHaveAttribute('aria-current', 'true')
+  })
+
+  it('counts a monitored endpoint that has never answered, rather than showing none detected', () => {
+    renderDialog({
+      document: {
+        ...bare,
+        engines: {
+          endpoints: [{ endpoint: 'http://192.168.1.202:8080', api_key: '', engine_type: 'Vllm' }],
+        },
+      },
+    })
+
+    expect(screen.getByText('1 monitored, none answering')).toBeInTheDocument()
   })
 })

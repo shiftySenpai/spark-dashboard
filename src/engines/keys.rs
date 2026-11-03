@@ -20,13 +20,16 @@
 //! * saving with an empty (or still-masked) key means *keep the stored one*,
 //!   because the client cannot re-send what it cannot see;
 //! * deleting the entry, or the whole section, is what removes a key.
+//!
+//! The same `engines.endpoints` section also carries which endpoints the operator
+//! adopted for monitoring — an endpoint and an engine type, no credential. That
+//! half, and the whole-section projection and strip that have to account for
+//! both, live in [`super::endpoints`].
 
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
-
-use crate::hec::mask_token;
 
 /// Endpoint base URL (as detected/configured, e.g. `http://127.0.0.1:18500`) →
 /// bearer token. A `BTreeMap` so the projected section is byte-stable across
@@ -97,40 +100,6 @@ pub fn retain_keys_in_document(new_document: &[u8], stored: &EngineKeys) -> Opti
         }
     }
     filled.then(|| serde_json::to_vec(&value).unwrap_or_default())
-}
-
-/// Replaces the document's `engines` section with `keys`, each token masked for
-/// display, so the settings dialog can show which endpoints have a key without
-/// being able to read it. An empty map removes the section instead: the dialog
-/// reads absence as "no keys configured". `None` when the document is not
-/// parseable JSON.
-pub fn project_keys_into_document(document: &[u8], keys: &EngineKeys) -> Option<Vec<u8>> {
-    let mut value: Value = serde_json::from_slice(document).ok()?;
-    if keys.is_empty() {
-        let removed = value
-            .as_object_mut()
-            .and_then(|o| o.remove("engines"))
-            .is_some();
-        return removed.then(|| serde_json::to_vec(&value).unwrap_or_default());
-    }
-    let endpoints: Vec<Value> = keys
-        .iter()
-        .map(|(endpoint, key)| json!({ "endpoint": endpoint, "api_key": mask_token(key) }))
-        .collect();
-    value["engines"] = json!({ "endpoints": endpoints });
-    serde_json::to_vec(&value).ok()
-}
-
-/// Drops the `engines` section so the stored document holds layout only and the
-/// key file stays the single source of truth. `None` when there was nothing to
-/// strip.
-pub fn strip_keys_from_document(document: &[u8]) -> Option<Vec<u8>> {
-    let mut value: Value = serde_json::from_slice(document).ok()?;
-    let removed = value
-        .as_object_mut()
-        .and_then(|o| o.remove("engines"))
-        .is_some();
-    removed.then(|| serde_json::to_vec(&value).unwrap_or_default())
 }
 
 // ---------------------------------------------------------------------------
@@ -357,34 +326,6 @@ mod tests {
         // silently turn `…cret` into a bearer token.
         let bytes = doc(json!([{"endpoint": "http://h:8000", "api_key": "…cret"}]));
         assert!(keys_from_document(&bytes).unwrap().is_empty());
-    }
-
-    #[test]
-    fn projection_masks_and_strip_removes() {
-        let bytes = doc(json!([{"endpoint": "http://h:8000", "api_key": "leaked-in-doc"}]));
-        let stored: EngineKeys = [("http://h:8000".to_string(), "super-secret".to_string())].into();
-        let projected =
-            String::from_utf8(project_keys_into_document(&bytes, &stored).unwrap()).unwrap();
-        assert!(projected.contains("…cret"), "{projected}");
-        assert!(!projected.contains("super-secret"), "{projected}");
-        // what we store never carries the section at all
-        let stripped = String::from_utf8(strip_keys_from_document(&bytes).unwrap()).unwrap();
-        assert!(!stripped.contains("engines"), "{stripped}");
-        assert!(!stripped.contains("leaked-in-doc"), "{stripped}");
-        // stored bytes keep their layout untouched
-        assert!(stripped.contains("\"Spark\""), "{stripped}");
-    }
-
-    #[test]
-    fn projecting_no_keys_removes_the_stale_section() {
-        let bytes = doc(json!([{"endpoint": "http://h:8000", "api_key": "…abcd"}]));
-        let out = project_keys_into_document(&bytes, &EngineKeys::new()).unwrap();
-        assert!(!String::from_utf8(out).unwrap().contains("engines"));
-        // nothing to strip is `None`, so the caller stores the bytes verbatim
-        assert!(
-            strip_keys_from_document(&serde_json::to_vec(&json!({"version": 3})).unwrap())
-                .is_none()
-        );
     }
 
     #[tokio::test]

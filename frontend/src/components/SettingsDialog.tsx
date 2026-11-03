@@ -6,15 +6,17 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { DiscoverySettingsSection } from '@/components/DiscoverySettingsSection'
 import { EnginesSettingsSection } from '@/components/EnginesSettingsSection'
 import { ExportSettingsSection } from '@/components/ExportSettingsSection'
 import { LoggingSettingsSection } from '@/components/LoggingSettingsSection'
+import { useDiscovery } from '@/hooks/useDiscovery'
 import { useExportStatus } from '@/hooks/useExportStatus'
 import { useLatestSnapshot } from '@/hooks/useMetricsStore'
 import type { DashboardDocument } from '@/lib/dashboard/schema'
 import type { SaveOutcome } from '@/lib/dashboard/client'
 
-type SettingsSection = 'engines' | 'export' | 'logging'
+type SettingsSection = 'engines' | 'discovery' | 'export' | 'logging'
 
 /** How a section is doing right now, which is what the nav is for: an operator
  *  who came in to fix one thing should be able to see which one is broken. */
@@ -36,6 +38,10 @@ function StatusDot({ tone }: { tone: SectionTone }) {
 
 const SECTIONS: { id: SettingsSection; label: string; hint: string }[] = [
   { id: 'engines', label: 'Engines', hint: 'Monitor engines, and hold a key for the ones that need one' },
+  // Its own section rather than a block inside Engines: discovery is the one
+  // setting that sends traffic to machines the operator did not type one at a
+  // time, so it gets its own warning, its own status, and its own switch.
+  { id: 'discovery', label: 'LAN discovery', hint: 'Look for engines on networks you name' },
   { id: 'export', label: 'Splunk HEC', hint: 'Send metrics and GPU events to Splunk HEC' },
   // Third section, not a checkbox inside the HEC one: a local sink is not a
   // kind of export, and the pane answers a different question ("what does this
@@ -78,6 +84,10 @@ export function SettingsDialog({
   // getting it", and a second poll while a dialog is open is cheaper than
   // threading a status prop through every pane that already owns its polling.
   const exportStatus = useExportStatus(5000, open)
+  // Same reasoning as the HEC line above: a second local poll while a dialog is
+  // open is cheaper than threading a status prop into a pane that owns its own.
+  const discoveryState = useDiscovery(5000, open)
+
   const engines = snapshot?.engines ?? []
   const running = engines.filter((engine) => engine.status.type === 'Running').length
   // Running with no metrics is the missing key, and it is the failure an
@@ -85,9 +95,12 @@ export function SettingsDialog({
   const starved = engines.filter(
     (engine) => engine.status.type === 'Running' && engine.metrics === null,
   ).length
+  const monitored =
+    document?.engines?.endpoints.filter((entry) => entry.engine_type !== undefined).length ?? 0
+
   const engineStatus: { tone: SectionTone; detail: string } =
     engines.length === 0
-      ? { tone: 'off', detail: 'none detected' }
+      ? { tone: monitored > 0 ? 'warn' : 'off', detail: monitored > 0 ? `${monitored} monitored, none answering` : 'none detected' }
       : starved > 0
         ? { tone: 'warn', detail: `${running}/${engines.length} running, ${starved} needs a key` }
         : { tone: 'on', detail: `${running}/${engines.length} running` }
@@ -120,8 +133,22 @@ export function SettingsDialog({
           ? { tone: 'on', detail: 'metrics only' }
           : { tone: 'off', detail: 'off' }
 
+  // A sweep that found something is a `warn`, not an `on`: those findings are
+  // proposals waiting for a decision, and the dot is the nav's way of saying
+  // "there is something to look at in here".
+  const discoveryStatus: { tone: SectionTone; detail: string } = !discoveryState
+    ? { tone: 'unknown', detail: 'checking…' }
+    : !discoveryState.enabled
+      ? { tone: 'off', detail: 'off' }
+      : discoveryState.scanning
+        ? { tone: 'unknown', detail: 'scanning…' }
+        : discoveryState.findings.length > 0
+          ? { tone: 'warn', detail: `${discoveryState.findings.length} to review` }
+          : { tone: 'on', detail: 'on, nothing found' }
+
   const STATUSES: Record<SettingsSection, { tone: SectionTone; detail: string }> = {
     engines: engineStatus,
+    discovery: discoveryStatus,
     export: hecStatus,
     logging: loggingStatus,
   }
@@ -178,6 +205,13 @@ export function SettingsDialog({
           <div className="min-w-0 flex-1">
             {section === 'engines' ? (
               <EnginesSettingsSection
+                open={open}
+                document={document}
+                readOnly={readOnly}
+                save={save}
+              />
+            ) : section === 'discovery' ? (
+              <DiscoverySettingsSection
                 open={open}
                 document={document}
                 readOnly={readOnly}

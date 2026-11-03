@@ -55,6 +55,14 @@ mod tests {
                 crate::engines::keys::EngineKeys::new(),
             )),
             engine_keys_path: dir.path().join("engine-keys.json"),
+            engine_endpoints: std::sync::Arc::new(tokio::sync::RwLock::new(
+                crate::engines::endpoints::AdoptedEndpoints::new(),
+            )),
+            engine_endpoints_path: dir.path().join("engine-endpoints.json"),
+            discovery: crate::engines::lanscan::DiscoveryState::new(
+                crate::engines::lanscan::DiscoveryConfig::default(),
+                dir.path().join("engine-discovery.json"),
+            ),
             hec_path: dir.path().join("hec.json"),
             hec_insecure: false,
             export_status: std::sync::Arc::new(tokio::sync::Mutex::new(

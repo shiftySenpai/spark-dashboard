@@ -1,3 +1,4 @@
+import { endpointHost } from '@/lib/engineEndpoints'
 import type { ProviderLogo } from '@/lib/providerLogo'
 import type { DeploymentMode } from '@/types/metrics'
 
@@ -45,7 +46,7 @@ export function EngineChip({ label, iconSrc }: { label: string; iconSrc?: string
           src={iconSrc}
           alt=""
           aria-hidden="true"
-          className="h-3 w-3 shrink-0 object-contain"
+          className="h-[18px] w-[18px] shrink-0 object-contain"
           onError={(event) => {
             event.currentTarget.style.display = 'none'
           }}
@@ -54,6 +55,17 @@ export function EngineChip({ label, iconSrc }: { label: string; iconSrc?: string
       <span>{label}</span>
     </span>
   )
+}
+
+/**
+ * Which machine an engine is on. Callers render it only when
+ * [`enginesSpanMultipleHosts`](~enginesSpanMultipleHosts) says so — on a
+ * single-host dashboard it is decoration, and on a multi-host one it is the
+ * difference between two vLLM panels that mean the same thing and two that
+ * mean different machines.
+ */
+export function HostChip({ endpoint }: { endpoint: string }) {
+  return <EngineChip label={endpointHost(endpoint)} />
 }
 
 /** Where the engine is running: a container, or the host itself. */
@@ -67,7 +79,7 @@ export function DeploymentChip({ mode }: { mode: DeploymentMode }) {
       <svg
         aria-hidden="true"
         viewBox="0 0 16 16"
-        className="h-3 w-3 shrink-0 text-zinc-400"
+        className="h-[18px] w-[18px] shrink-0 text-zinc-400"
         fill="none"
         stroke="currentColor"
         strokeWidth="1.5"

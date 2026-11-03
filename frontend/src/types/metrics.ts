@@ -104,6 +104,24 @@ export type EngineType =
   | 'Infernix'
   | 'Basalt'
 
+/**
+ * Every [`EngineType`](EngineType), in the order a picker should list them.
+ *
+ * A TS union is compile-time only, so anything that has to *enumerate* engines —
+ * the Settings dialog choosing which engine to poll an endpoint as — needs the
+ * values at runtime. This is the same roster the server's `EngineType` accepts
+ * (its serde variant names), so a value chosen here always parses there.
+ */
+export const ENGINE_TYPES: readonly EngineType[] = [
+  'Vllm',
+  'Sglang',
+  'Ollama',
+  'LlamaCpp',
+  'Strata',
+  'Infernix',
+  'Basalt',
+]
+
 export type DeploymentMode = 'Docker' | 'Native'
 
 export type EngineStatus =

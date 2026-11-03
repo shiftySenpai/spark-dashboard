@@ -343,6 +343,47 @@ async fn run_server_inner(args: RunArgs) -> Result<(), Box<dyn std::error::Error
 
     let overrides = engine_overrides(&args, &api_keys);
 
+    // Endpoints the operator adopted from the Settings dialog: the same
+    // registration `--engine-url` performs, without the restart. Host-wide like
+    // the key file, so every instance on the box watches the same engines, and
+    // read by the collector every detection tick, so a save needs no restart
+    // either.
+    let engine_endpoints_path =
+        std::path::PathBuf::from(&args.state_dir).join("engine-endpoints.json");
+    let engine_endpoints: engines::SharedAdoptedEndpoints = Arc::new(RwLock::new(
+        engines::endpoints::load_adopted(&engine_endpoints_path)
+            .await
+            .unwrap_or_default(),
+    ));
+    {
+        let count = engine_endpoints.read().await.len();
+        if count > 0 {
+            tracing::info!(
+                "Loaded {count} adopted engine endpoint(s) from {}",
+                engine_endpoints_path.display()
+            );
+        }
+    }
+
+    // Opt-in LAN discovery. Loaded from the host-wide file, and the sweep task
+    // starts regardless: while the switch is off it holds no sockets and sends
+    // no packets, so an unenabled discovery costs nothing and toggling it in the
+    // Settings dialog needs no restart. When it *is* enabled, say so at startup —
+    // this process is about to send requests to machines the operator named, and
+    // that belongs in the log, not only in a browser tab.
+    let discovery_config_path =
+        std::path::PathBuf::from(&args.state_dir).join("engine-discovery.json");
+    let discovery_config = engines::lanscan::load_config(&discovery_config_path).await;
+    if discovery_config.enabled {
+        tracing::info!(
+            targets = ?discovery_config.targets,
+            "LAN discovery is enabled; sweeping the targets above every {}s",
+            engines::lanscan::SWEEP_INTERVAL.as_secs()
+        );
+    }
+    let discovery = engines::lanscan::DiscoveryState::new(discovery_config, discovery_config_path);
+    tokio::spawn(engines::lanscan::run_discovery(discovery.clone()));
+
     if !overrides.is_empty() {
         tracing::info!("Manual engine overrides: {:?}", overrides);
     }
@@ -359,6 +400,7 @@ async fn run_server_inner(args: RunArgs) -> Result<(), Box<dyn std::error::Error
         overrides,
         api_keys,
         engine_keys.clone(),
+        engine_endpoints.clone(),
     ));
 
     // Pass engine_state to metrics collector so it includes engines in snapshots
@@ -499,6 +541,9 @@ async fn run_server_inner(args: RunArgs) -> Result<(), Box<dyn std::error::Error
         hec_config,
         engine_keys,
         engine_keys_path,
+        engine_endpoints,
+        engine_endpoints_path,
+        discovery,
         hec_path,
         hec_insecure: args.hec_insecure,
         export_status,

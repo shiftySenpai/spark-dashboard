@@ -89,13 +89,27 @@ const addLocalLogging: DashboardMigration = {
 }
 
 /**
+ * v5 → v6: an `engines` entry gained an optional `engine_type`, the difference
+ * between a row that holds a key for an endpoint and one that *monitors* it —
+ * which is how an engine on another host gets watched without a restart or a
+ * `--engine-url` flag. Additive: an entry with no type is exactly what every v5
+ * document held, a key and nothing else, so nothing is rewritten and the runner
+ * stamps the version. (The endpoint itself is still not document data — the
+ * server keeps it host-wide beside the keys and strips the section it stores.)
+ */
+const addAdoptedEngineEndpoints: DashboardMigration = {
+  from: 5,
+  migrate: (document) => ({ ...document }),
+}
+
+/**
  * The real path, targeting the current version.
  *
  * Adding a migration means appending it here, bumping
  * `DASHBOARD_SCHEMA_VERSION`, and adding a fixture to `migrations.test.ts`.
  */
 export const DASHBOARD_MIGRATION_PATH: MigrationPath = {
-  migrations: [addPageSource, addEngineKeys, addHecMetricsMode, addLocalLogging],
+  migrations: [addPageSource, addEngineKeys, addHecMetricsMode, addLocalLogging, addAdoptedEngineEndpoints],
   target: DASHBOARD_SCHEMA_VERSION,
 }
 

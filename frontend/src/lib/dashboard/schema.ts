@@ -26,6 +26,7 @@ import { isRecord } from './json'
 import { readPageSource, type PageSource } from './pageSource'
 import { defaultPanelTitle } from './panels'
 import { TIME_WINDOW_SECONDS, type TimeWindow } from '@/types/events'
+import { ENGINE_TYPES, type EngineType } from '@/types/metrics'
 
 /**
  * The schema version this build reads and writes.
@@ -45,8 +46,14 @@ import { TIME_WINDOW_SECONDS, type TimeWindow } from '@/types/events'
  *   how long they keep data (ADR 0007). Additive, so its migration is an
  *   identity — but an older build that parsed a v5 document would drop the
  *   section on its next save and silently stop the operator's logging.
+ * - v6 widens an `engines` entry with an optional `engine_type`, which is what
+ *   makes a row *monitor* an endpoint rather than only hold a key for one. The
+ *   endpoint is still never stored in the document (the server keeps it host-
+ *   wide beside the keys); an older build would drop the field on its next save
+ *   and silently stop watching a remote engine, so this needs the bump like any
+ *   other additive change.
  */
-export const DASHBOARD_SCHEMA_VERSION = 5
+export const DASHBOARD_SCHEMA_VERSION = 6
 
 /** Defaults the exporter uses when the operator has not chosen an index. */
 export const DASHBOARD_DEFAULTS = {
@@ -122,6 +129,14 @@ export interface EngineEndpointKey {
    * the operator typed. Masked or empty means "keep the stored key" on save.
    */
   api_key: string
+  /**
+   * Set when the operator adopted this endpoint for monitoring: the engine to
+   * poll it as. Absent means the row only holds a key, which is every entry
+   * written before adoption existed and every entry for an engine detection
+   * already finds. The server reads a type as "watch this endpoint" and applies
+   * it on its next detection pass, so a remote engine needs no restart.
+   */
+  engine_type?: EngineType
 }
 
 /**
@@ -283,6 +298,10 @@ export function serializeDashboardDocument(document: DashboardDocument): string 
             endpoints: document.engines.endpoints.map((entry) => ({
               endpoint: entry.endpoint,
               api_key: secretForSave(entry.api_key),
+              // Only an adoption names a type, and only an adoption needs it on
+              // the wire. A key-only row sends the field's absence, which is how
+              // the server tells the two apart.
+              ...(entry.engine_type === undefined ? {} : { engine_type: entry.engine_type }),
             })),
           },
         }),
@@ -369,7 +388,17 @@ function readEngineKeys(raw: unknown): DashboardDocument['engines'] {
     }
     // Rebuilt field by field rather than passed through, so a stray key from a
     // hand-edited document cannot survive a parse and then vanish on save.
-    endpoints.push({ endpoint: entry.endpoint, api_key: entry.api_key })
+    // An unreadable `engine_type` drops itself rather than the entry: a row that
+    // only holds a key is a normal state, and losing the key would be the worse
+    // half of the mistake.
+    const engine_type = ENGINE_TYPES.includes(entry.engine_type as EngineType)
+      ? (entry.engine_type as EngineType)
+      : undefined
+    endpoints.push({
+      endpoint: entry.endpoint,
+      api_key: entry.api_key,
+      ...(engine_type === undefined ? {} : { engine_type }),
+    })
   }
 
   return endpoints.length > 0 ? { endpoints } : undefined

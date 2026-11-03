@@ -1,20 +1,12 @@
 import { useLatestSnapshot } from '@/hooks/useMetricsStore'
+import {
+  endpointHost,
+  engineRowState,
+  enginesSpanMultipleHosts,
+  ROW_STATE_CLASS,
+  ROW_STATE_WORD,
+} from '@/lib/engineEndpoints'
 import { engineDisplayName, engineIconSrc } from '@/lib/format'
-import type { EngineSnapshot } from '@/types/metrics'
-
-const STATUS_CLASS: Record<EngineSnapshot['status']['type'], string> = {
-  Running: 'bg-green-500',
-  Loading: 'bg-amber-500',
-  Stopped: 'bg-zinc-600',
-  Error: 'bg-red-500',
-}
-
-const STATUS_WORD: Record<EngineSnapshot['status']['type'], string> = {
-  Running: 'serving',
-  Loading: 'loading',
-  Stopped: 'stopped',
-  Error: 'error',
-}
 
 /**
  * One chip per detected inference engine, in the app header beside the HEC
@@ -26,20 +18,26 @@ const STATUS_WORD: Record<EngineSnapshot['status']['type'], string> = {
  * Re-renders on each snapshot because an engine's status is the thing it
  * exists to report; when none are detected yet there is nothing to name, so it
  * disappears rather than render an empty row.
+ *
+ * The machine's name joins the chip when the engines are not all on one host.
+ * Two `vLLM` chips with no host are not two facts — they are one fact twice, and
+ * the operator cannot tell a second engine from a second machine.
  */
 export function EngineStatusStrip() {
   const snapshot = useLatestSnapshot()
   const engines = snapshot?.engines ?? []
   if (engines.length === 0) return null
 
+  const showHost = enginesSpanMultipleHosts(engines.map((engine) => engine.endpoint))
+
   return (
     <div className="flex items-center gap-1.5">
       {engines.map((engine) => {
-        const type = engine.status.type
+        const state = engineRowState(engine.status, false)
         const tooltip =
           engine.status.type === 'Error'
             ? `${engineDisplayName(engine.engine_type)} — ${engine.status.message}`
-            : `${engineDisplayName(engine.engine_type)} — ${STATUS_WORD[type]} (${engine.endpoint})`
+            : `${engineDisplayName(engine.engine_type)} — ${ROW_STATE_WORD[state]} (${engine.endpoint})`
         return (
           <div
             key={engine.endpoint}
@@ -48,12 +46,17 @@ export function EngineStatusStrip() {
           >
             <span
               aria-label={tooltip}
-              className={`inline-block h-2 w-2 rounded-full ${STATUS_CLASS[type]}`}
+              className={`inline-block h-2 w-2 rounded-full ${ROW_STATE_CLASS[state]}`}
             />
             <img src={engineIconSrc(engine.engine_type)} alt="" className="h-[21px] w-[21px]" />
             <span className="text-sm text-zinc-400 font-normal">
               {engineDisplayName(engine.engine_type)}
             </span>
+            {showHost && (
+              <span className="text-[11px] text-zinc-500" aria-hidden="true">
+                {endpointHost(engine.endpoint)}
+              </span>
+            )}
           </div>
         )
       })}

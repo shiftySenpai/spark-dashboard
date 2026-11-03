@@ -1,10 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLatestSnapshot } from '@/hooks/useMetricsStore'
-import { apiKeySourceLabel } from '@/lib/format'
+import { apiKeySourceLabel, engineDisplayName } from '@/lib/format'
+import {
+  endpointHost,
+  endpointIsLoopback,
+  engineProvenance,
+  engineRowState,
+  ROW_STATE_CLASS,
+  ROW_STATE_WORD,
+  sortHosts,
+} from '@/lib/engineEndpoints'
 import { keyTestCopy, testEngineKey, type KeyTestResult } from '@/lib/engineKeys'
 import { HEC_TOKEN_MASK_PREFIX, type DashboardDocument } from '@/lib/dashboard/schema'
 import type { SaveOutcome } from '@/lib/dashboard/client'
-import type { ApiKeySource } from '@/types/metrics'
+import {
+  ENGINE_TYPES,
+  type ApiKeySource,
+  type EngineSnapshot,
+  type EngineType,
+} from '@/types/metrics'
 import { Button } from '@/components/ui/button'
 
 const FIELD_CLASS =
@@ -34,6 +48,16 @@ interface EngineRow {
   /** Running but reporting no metrics — the state a missing key leaves behind,
    *  so the row says so instead of leaving the operator to guess. */
   starved: boolean
+  /** The wire's own status, or null when the dashboard reports nothing for this
+   *  endpoint — which is the difference between "stopped" and "never seen". */
+  status: EngineSnapshot['status'] | null
+}
+
+/** One host's rows, which is how an operator scanning a multi-machine pane
+ *  reads it: the question is "is mcraft up", not "is port 8080 up". */
+interface HostGroup {
+  host: string
+  rows: EngineRow[]
 }
 
 /** The mask the server answers a stored key with, so the field can say
@@ -86,6 +110,30 @@ export function EnginesSettingsSection({
   // mode 0600 in somebody else's home. Those still need a place for a key.
   const [manual, setManual] = useState<string[]>([])
   const [endpointDraft, setEndpointDraft] = useState('')
+  /**
+   * This session's changes to *which* endpoints are monitored: an engine type
+   * adopts the endpoint, `null` un-adopts it, absence means "leave what is
+   * stored alone". Monitored-as is a second fact about the same row as the key,
+   * so it rides in the same entry — and unlike the key it is never secret, so
+   * there is no keep-the-stored-value dance to do.
+   */
+  const [adoptionEdits, setAdoptionEdits] = useState<Record<string, EngineType | null>>({})
+
+  /** Which endpoints the stored document already has adopted, by endpoint. */
+  const adoptedFromDocument = useMemo(() => {
+    const map = new Map<string, EngineType>()
+    for (const entry of document?.engines?.endpoints ?? []) {
+      if (entry.engine_type) map.set(entry.endpoint, entry.engine_type)
+    }
+    return map
+  }, [document])
+
+  /** Whether this row is monitored, and as what, after this session's edits. */
+  const monitoredAs = (endpoint: string): EngineType | null => {
+    const edit = adoptionEdits[endpoint]
+    if (edit !== undefined) return edit
+    return adoptedFromDocument.get(endpoint) ?? null
+  }
 
   const stored = useMemo(() => {
     const map = new Map<string, string>()
@@ -101,22 +149,48 @@ export function EnginesSettingsSection({
         engineType: engine.engine_type,
         source: engine.api_key_source ?? null,
         starved: engine.status.type === 'Running' && engine.metrics === null,
+        status: engine.status,
       })
     }
     for (const endpoint of stored.keys()) {
       if (!byEndpoint.has(endpoint)) {
-        byEndpoint.set(endpoint, { endpoint, engineType: null, source: null, starved: false })
+        byEndpoint.set(endpoint, {
+          endpoint,
+          engineType: null,
+          source: null,
+          starved: false,
+          status: null,
+        })
       }
     }
     // Last, so an endpoint that detection also found keeps its live status
     // instead of being replaced by the empty row it was before it appeared.
     for (const endpoint of manual) {
       if (!byEndpoint.has(endpoint)) {
-        byEndpoint.set(endpoint, { endpoint, engineType: null, source: null, starved: false })
+        byEndpoint.set(endpoint, {
+          endpoint,
+          engineType: null,
+          source: null,
+          starved: false,
+          status: null,
+        })
       }
     }
-    return [...byEndpoint.values()]
+    return [...byEndpoint.values()].sort((a, b) => a.endpoint.localeCompare(b.endpoint))
   }, [snapshot, stored, manual])
+
+  /** The pane read by machine. One host with four engines and one engine on
+   *  four hosts are the same flat list and different questions. */
+  const groups = useMemo<HostGroup[]>(() => {
+    const byHost = new Map<string, EngineRow[]>()
+    for (const row of rows) {
+      const host = endpointHost(row.endpoint)
+      const list = byHost.get(host)
+      if (list) list.push(row)
+      else byHost.set(host, [row])
+    }
+    return sortHosts([...byHost.keys()]).map((host) => ({ host, rows: byHost.get(host)! }))
+  }, [rows])
 
   const wasOpen = useRef(open)
   useEffect(() => {
@@ -131,6 +205,7 @@ export function EnginesSettingsSection({
     // from the document, and a row that was never saved has nothing to show.
     setManual([])
     setEndpointDraft('')
+    setAdoptionEdits({})
   }, [open])
 
   /**
@@ -151,14 +226,22 @@ export function EnginesSettingsSection({
     setSaveState('saving')
     const endpoints = rows
       .filter((row) => !dropped.includes(row.endpoint))
-      .map((row) => ({
-        endpoint: row.endpoint,
-        // A typed key replaces the stored one; anything else sends back what
-        // the server gave us (its mask), which is the "keep the stored key"
-        // encoding. A row with neither is simply absent — that is a revoke.
-        api_key: (drafts[row.endpoint] ?? '').trim() || (stored.get(row.endpoint) ?? ''),
-      }))
-      .filter((entry) => entry.api_key.length > 0)
+      .map((row) => {
+        const engineType = monitoredAs(row.endpoint)
+        return {
+          endpoint: row.endpoint,
+          // A typed key replaces the stored one; anything else sends back what
+          // the server gave us (its mask), which is the "keep the stored key"
+          // encoding. A row with neither is simply absent — that is a revoke.
+          api_key: (drafts[row.endpoint] ?? '').trim() || (stored.get(row.endpoint) ?? ''),
+          ...(engineType ? { engine_type: engineType } : {}),
+        }
+      })
+      // A row earns its place by holding either half. An adoption with no key is
+      // the common remote case — an engine on the LAN that needs no credential —
+      // and a filter on the key alone would drop it, leaving a save that
+      // reported success having adopted nothing.
+      .filter((entry) => entry.api_key.length > 0 || entry.engine_type !== undefined)
     const outcome = await save({
       ...document,
       engines: endpoints.length > 0 ? { endpoints } : undefined,
@@ -169,11 +252,22 @@ export function EnginesSettingsSection({
   return (
     <section className="space-y-3">
       <div>
-        <h2 className="text-sm font-semibold text-zinc-200">Engine API keys</h2>
+        <h2 className="text-sm font-semibold text-zinc-200">Engines</h2>
+        <p className="mt-1 text-xs text-zinc-400">
+          Every engine this dashboard watches, grouped by the machine it is on. Monitoring an
+          endpoint asks the dashboard to poll it as that engine — which is how an engine on another
+          host gets panels without a restart. Endpoints, types and keys are stored on the host, not
+          in the dashboard layout.
+        </p>
         <p className="mt-1 text-xs text-zinc-400">
           Some engines answer <code>/health</code> to anyone and require a bearer token for
-          everything else — without one they show as Running with no metrics. Keys are matched by
-          endpoint URL and stored on the host, never in the dashboard layout.
+          everything else; without a key they read as running with no metrics. Use Test before
+          saving — it probes the engine with what the field holds right now.
+        </p>
+        <p className="mt-1 text-xs text-zinc-500">
+          GPU, CPU and host panels are this machine only: they come from NVML and <code>/proc</code>
+          in this process, so a remote engine contributes inference stats and nothing else. Install
+          the dashboard on a host to see its GPUs.
         </p>
       </div>
 
@@ -183,28 +277,63 @@ export function EnginesSettingsSection({
           endpoint shows up.
         </p>
       ) : (
-        <ul className="space-y-2">
-          {rows.map((row) => {
+        <div className="space-y-4">
+          {groups.map((group) => (
+            <section key={group.host} className="space-y-2">
+              {/* Grouped by machine because an operator reading a six-row list
+                  is asking "is mcraft up", not "is 8080 up" — and a remote host
+                  that is entirely down has to be legible as one host, not as
+                  four unrelated failures. */}
+              <h3 className="flex items-baseline gap-2 border-b border-white/[0.06] pb-1">
+                <span className="font-mono text-xs text-zinc-300">{group.host}</span>
+                <span className="text-[11px] text-zinc-600">
+                  {endpointIsLoopback(group.rows[0]!.endpoint)
+                    ? 'this machine'
+                    : `${group.rows.length} ${group.rows.length === 1 ? 'endpoint' : 'endpoints'}`}
+                </span>
+              </h3>
+              <ul className="space-y-2">{group.rows.map((row) => {
             const storedKey = stored.get(row.endpoint) ?? ''
             const hasStored = isMasked(storedKey)
             const draft = drafts[row.endpoint] ?? ''
             const origin = apiKeySourceLabel(row.source)
             const test = tests[row.endpoint]
             const verdict = test && test !== 'testing' ? keyTestCopy(test, row.endpoint) : null
+            const adopted = monitoredAs(row.endpoint)
+            const state = engineRowState(row.status, adopted !== null)
+            const typeLabel = (row.engineType ?? adopted) ?? null
+            const provenance = engineProvenance(
+              row.engineType !== null,
+              adopted !== null,
+              hasStored || draft.length > 0,
+            )
+            // Monitored, but nothing has ever answered there: the adoption is
+            // doing its job and the endpoint is not, which the operator needs to
+            // hear in those words rather than by counting panels.
+            const adrift = state === 'no-answer' && !dropped.includes(row.endpoint)
             return (
               <li
                 key={row.endpoint}
                 className="space-y-1 rounded-md border border-white/[0.06] bg-white/[0.02] p-2.5"
               >
-                <div className="flex items-baseline gap-2">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span
+                    aria-hidden="true"
+                    className={`h-2 w-2 shrink-0 self-center rounded-full ${ROW_STATE_CLASS[state]}`}
+                  />
                   <span className="truncate font-mono text-xs text-zinc-300" title={row.endpoint}>
                     {row.endpoint}
                   </span>
-                  {row.engineType && (
-                    <span className="shrink-0 text-[11px] uppercase tracking-wide text-zinc-500">
-                      {row.engineType}
+                  {/* The word next to the dot: a colour alone is not a status,
+                      and "no answer" versus "stopped" is the distinction an
+                      operator acting on this row needs. */}
+                  <span className="shrink-0 text-[11px] text-zinc-500">{ROW_STATE_WORD[state]}</span>
+                  {typeLabel && (
+                    <span className="shrink-0 text-[11px] text-zinc-500">
+                      {engineDisplayName(typeLabel as EngineType) ?? typeLabel}
                     </span>
                   )}
+                  <span className="ml-auto shrink-0 text-[11px] text-zinc-600">{provenance}</span>
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -268,6 +397,48 @@ export function EnginesSettingsSection({
                   )}
                 </div>
 
+                <label className="grid gap-1 text-xs text-zinc-400">
+                  Monitor this endpoint as
+                  <select
+                    className={FIELD_CLASS}
+                    // The caption alone is not a name once a pane holds four
+                    // rows: a screen reader needs to hear which endpoint this
+                    // select is about, not just what kind of control it is.
+                    aria-label={`Monitor ${row.endpoint} as`}
+                    value={adopted ?? ''}
+                    disabled={readOnly}
+                    onChange={(e) => {
+                      const next = e.target.value
+                      // Applied on change, not only at Save: the choice is a fact
+                      // about the endpoint, and a select that looked set while the
+                      // save wrote nothing would misreport what is monitored.
+                      setAdoptionEdits((prev) => ({
+                        ...prev,
+                        [row.endpoint]: next === '' ? null : (next as EngineType),
+                      }))
+                    }}
+                  >
+                    <option value="">not monitored — key only</option>
+                    {ENGINE_TYPES.map((engineType) => (
+                      <option key={engineType} value={engineType}>
+                        {engineType}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-[11px] text-zinc-500">
+                    {adopted
+                      ? `The dashboard polls ${row.endpoint} as a ${adopted} engine and keeps watching it between detection passes.`
+                      : 'Choose this when the engine runs on another host and detection cannot see it. Leave it alone for engines this dashboard already finds.'}
+                  </span>
+                </label>
+
+                {adrift && (
+                  <p className="text-[11px] text-yellow-400">
+                    Monitoring this endpoint as {adopted}. Nothing has answered there yet — it may
+                    be down, the URL may be wrong, or it needs a key.
+                  </p>
+                )}
+
                 {verdict && (
                   <div className="space-y-0.5" role="status">
                     <p className={`text-[11px] ${verdict.ok ? 'text-green-400' : 'text-red-400'}`}>
@@ -294,7 +465,10 @@ export function EnginesSettingsSection({
               </li>
             )
           })}
-        </ul>
+              </ul>
+            </section>
+          ))}
+        </div>
       )}
 
       <div className="flex items-center gap-2">

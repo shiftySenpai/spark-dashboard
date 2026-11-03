@@ -225,10 +225,27 @@ covers why neither is written back).
 _Avoid_: config version, revision
 
 **State directory**:
-The one writable directory the server owns, holding `dashboards.json`. Defaults
-to `/var/lib/spark-dashboard` — a systemd `StateDirectory=` grant, a Docker named
-volume — and moves with `--state-dir` / `SPARK_DASHBOARD_STATE_DIR`.
+The one writable directory the server owns. Holds `dashboards.json` per instance
+and the host-wide files beside it — `hec.json`, `engine-keys.json`,
+`engine-endpoints.json`, `sinks.json`, `engine-discovery.json` — each 0600, each
+written by temp-file-then-rename. Defaults to `/var/lib/spark-dashboard` — a
+systemd `StateDirectory=` grant, a Docker named volume — and moves with
+`--state-dir` / `SPARK_DASHBOARD_STATE_DIR`.
 _Avoid_: data directory, config directory, storage path
+
+**Adopted endpoint** (monitored endpoint):
+An engine URL an operator named for this host to watch, with the type to treat it
+as — the runtime equivalent of `--engine-url`, stored host-wide and read on every
+detection tick, so adopting needs no restart. It is the only way an endpoint
+becomes monitored: a discovery sweep cannot do it. Local detection still wins, so
+an engine found on its own is not doubled.
+_Avoid_: manual engine, added engine, remote engine (that is a location, not a status)
+
+**Discovery finding**:
+Something that answered the read-only probe ladder on a target an operator named.
+A proposal with the route that proved it attached, never a configuration change.
+A finding whose type no route proved arrives unnamed, and the operator names it.
+_Avoid_: discovered engine, scan result, candidate
 
 **Read-only mode**:
 What the dashboard runs in when the state directory was not writable at startup:
@@ -268,5 +285,14 @@ dashboard rework (#68, spec #70) and deliberately left out.
 - **Flip-card chart interactions.** A glanceability decision, not a sequencing
   one — see `.out-of-scope/flip-card-charts.md`, which also records that layout
   contributions are no longer turned away now that arrangement is configuration.
+- **GPU metrics from a remote host.** NVML is initialized in this process and
+  `/proc` describes this kernel, so there is nothing to scrape; the app exposes no
+  `/metrics` of its own to scrape either. A remote engine contributes inference
+  statistics, and its host's GPUs need the dashboard running there — one binary,
+  already the deployment story. See
+  [ADR-0008](./docs/adr/0008-remote-engines-inference-only-and-opt-in-discovery.md).
+- **Subnet scanning by default.** Discovery is switched on by an operator and
+  pointed at targets they typed, with an address cap that refuses a wide range
+  rather than truncating it. Same ADR.
 - **Subpath deployment behind a reverse proxy.** Broken independently of the
   rework (assets are absolute-rooted); not regressed by it and not fixed by it.

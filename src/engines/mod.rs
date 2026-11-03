@@ -1,9 +1,11 @@
 pub mod basalt;
 mod common;
 pub mod detector;
+pub mod endpoints;
 pub mod histogram;
 pub mod infernix;
 pub mod keys;
+pub mod lanscan;
 pub mod llamacpp;
 mod model_info;
 pub mod ollama;
@@ -16,6 +18,7 @@ pub(crate) mod test_server;
 pub mod vllm;
 pub mod warmup;
 
+pub use endpoints::SharedAdoptedEndpoints;
 pub use keys::SharedEngineKeys;
 
 use async_trait::async_trait;
@@ -28,7 +31,9 @@ use tokio::sync::RwLock;
 // Types
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash)]
+#[derive(
+    Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum EngineType {
     Vllm,
     Sglang,
@@ -960,6 +965,51 @@ impl EngineState {
     }
 }
 
+/// Register every adopted endpoint that this detection pass did not report, and
+/// return how many were new.
+///
+/// Detection sees engines running as this user on this host, and `--engine-url`
+/// registers one only at startup, so an engine on another box was unreachable
+/// without a restart. Adopted endpoints are re-read every tick, which is what
+/// makes a Settings save start polling within seconds — and what brings an engine
+/// back after the grace period removed it while it was down.
+///
+/// An endpoint `seen` this pass is detection's, under whatever type its API
+/// answered as: an operator who adopted a vLLM-shaped server that is really
+/// SGLang gets the engine the probe identified, not a second row for one server.
+///
+/// No key is resolved here — the reconcile pass gives every engine in the map the
+/// key it should be polled with today, including one that appears before its key
+/// is saved.
+fn seed_adopted(
+    engine_map: &mut HashMap<(EngineType, String), EngineState>,
+    seen: std::collections::HashSet<&str>,
+    adopted: &endpoints::AdoptedEndpoints,
+    client: &reqwest::Client,
+) -> usize {
+    let mut inserted = 0;
+    for (endpoint, engine_type) in adopted {
+        if seen.contains(endpoint.as_str()) {
+            continue;
+        }
+        if let std::collections::hash_map::Entry::Vacant(entry) =
+            engine_map.entry((engine_type.clone(), endpoint.clone()))
+        {
+            let adapter = create_adapter(
+                engine_type.clone(),
+                endpoint.clone(),
+                client.clone(),
+                None,
+                None,
+            );
+            entry.insert(EngineState::new(adapter, DeploymentMode::Native));
+            tracing::info!("Adopted engine: {engine_type} at {endpoint}");
+            inserted += 1;
+        }
+    }
+    inserted
+}
+
 /// Clear the PID set of every engine the current detection pass did not see.
 /// Their snapshots keep being emitted through the grace period, but matching
 /// stale PIDs against NVML risks a wrong GPU badge once the OS recycles a PID.
@@ -1168,11 +1218,14 @@ fn adopt_container(state: &mut EngineState, container_id: Option<&str>) -> bool 
 ///    as a safety net (model identity is static for a running engine)
 /// 4. Maintains grace period state (3 failures -> Stopped, 30s -> removed)
 /// 5. Writes current snapshots into the shared `Arc<RwLock<Vec<EngineSnapshot>>>`
+/// 6. Registers every endpoint the operator adopted (see
+///    [`endpoints`]), which is how an engine on another host gets polled at all
 pub async fn engine_collector_loop(
     shared_snapshots: Arc<RwLock<Vec<EngineSnapshot>>>,
     overrides: Vec<EngineOverride>,
     api_keys: ApiKeyResolver,
     document_keys: SharedEngineKeys,
+    adopted: SharedAdoptedEndpoints,
 ) {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
@@ -1282,6 +1335,12 @@ pub async fn engine_collector_loop(
                         d.log_file.as_deref(),
                     );
                 }
+
+                // Endpoints the operator adopted in the Settings dialog, so an
+                // engine on another host is polled without a restart.
+                let seen: std::collections::HashSet<&str> =
+                    detected.iter().map(|d| d.endpoint.as_str()).collect();
+                seed_adopted(&mut engine_map, seen, &*adopted.read().await, &client);
 
                 // Give every known engine the key it should be polled with
                 // today, and rebuild an adapter whose key changed. The Settings
@@ -1500,6 +1559,12 @@ mod tests {
     }
 
     /// Back-date an instant by `d`; relies on CI monotonic-clock uptime.
+    /// The collector's own client shape, so an adapter built by `seed_adopted`
+    /// is built the way the loop builds one. No request is made in these tests.
+    fn client() -> reqwest::Client {
+        reqwest::Client::new()
+    }
+
     fn ago(d: Duration) -> Instant {
         Instant::now()
             .checked_sub(d)
@@ -2396,5 +2461,84 @@ mod tests {
         state.api_key = Some("k".into());
         state.cache_model(errored(None, ModelMetadataError::Unavailable));
         assert_eq!(state.rejected_key, None);
+    }
+    #[test]
+    fn an_adopted_endpoint_enters_the_engine_map_without_a_restart() {
+        let mut map = HashMap::new();
+        let adopted = endpoints::AdoptedEndpoints::from([
+            ("http://10.0.0.7:8080".to_string(), EngineType::Vllm),
+            ("http://10.0.0.7:11434".to_string(), EngineType::Ollama),
+        ]);
+        assert_eq!(
+            seed_adopted(
+                &mut map,
+                std::collections::HashSet::new(),
+                &adopted,
+                &client()
+            ),
+            2
+        );
+        let vllm = map
+            .get(&(EngineType::Vllm, "http://10.0.0.7:8080".to_string()))
+            .expect("the adopted endpoint became an engine");
+        assert_eq!(vllm.adapter.endpoint(), "http://10.0.0.7:8080");
+        assert_eq!(vllm.adapter.engine_type(), EngineType::Vllm);
+        // Nothing local launches a remote engine, so there is no container and
+        // no PID set to claim. Native is what "we only know its URL" means.
+        assert_eq!(vllm.deployment_mode, DeploymentMode::Native);
+        assert!(vllm.pids.is_empty());
+        assert!(vllm.api_key.is_none(), "the reconcile pass assigns the key");
+
+        // The next tick must not rebuild the adapter: an engine is registered
+        // once, and the poll counters belong to the state the first tick made.
+        assert_eq!(
+            seed_adopted(
+                &mut map,
+                std::collections::HashSet::new(),
+                &adopted,
+                &client()
+            ),
+            0
+        );
+        assert_eq!(map.len(), 2);
+    }
+
+    #[test]
+    fn an_endpoint_detection_found_stays_detections_even_under_another_type() {
+        // The operator adopted this as vLLM; the probe answered as SGLang. Two
+        // rows for one server would be a dashboard that contradicts itself, so
+        // the endpoint the pass reported is not seeded at all.
+        let mut map = HashMap::new();
+        let adopted =
+            endpoints::AdoptedEndpoints::from([("http://h:30000".to_string(), EngineType::Vllm)]);
+        let seen = std::collections::HashSet::from(["http://h:30000"]);
+        assert_eq!(seed_adopted(&mut map, seen, &adopted, &client()), 0);
+        assert!(map.is_empty());
+
+        // And an adopted endpoint that is simply down is not invented either —
+        // the poll loop reaches Stopped on its own, and a later tick that sees
+        // it again is what brings it back.
+        let mut map = HashMap::new();
+        let adopted =
+            endpoints::AdoptedEndpoints::from([("http://h:8000".to_string(), EngineType::Vllm)]);
+        assert_eq!(
+            seed_adopted(
+                &mut map,
+                std::collections::HashSet::new(),
+                &adopted,
+                &client()
+            ),
+            1
+        );
+        assert_eq!(
+            seed_adopted(
+                &mut map,
+                std::collections::HashSet::new(),
+                &adopted,
+                &client()
+            ),
+            0,
+            "re-seeding must not churn the adapter"
+        );
     }
 }

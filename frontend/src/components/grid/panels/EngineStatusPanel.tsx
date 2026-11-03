@@ -14,9 +14,11 @@ import {
   shortModelName,
 } from '@/lib/format'
 import type { EngineSnapshot, LoadedModel } from '@/types/metrics'
+import { useLatestSnapshot } from '@/hooks/useMetricsStore'
 import { useEngineLabel } from '@/lib/engineLabelStore'
 import { engineKey } from '@/lib/identity'
-import { DeploymentChip, EngineChip, ProviderMark } from './engineIdentity'
+import { enginesSpanMultipleHosts } from '@/lib/engineEndpoints'
+import { DeploymentChip, EngineChip, HostChip, ProviderMark } from './engineIdentity'
 import { EnginePanelNotice, PanelNotice } from './PanelNotice'
 import { usePanelDevice } from '../panelDevice'
 import { useEngineTarget } from './useEnginePanel'
@@ -41,6 +43,9 @@ export function EngineStatusPanel({ panel }: PanelContentProps) {
   // there are none.
   const target = useEngineTarget(panel)
   usePanelDevice(target.status === 'resolved' ? formatEndpoint(target.engine.endpoint) : null)
+  const snapshot = useLatestSnapshot()
+  // Panel-wide, not per engine: the question is whether *anything* is elsewhere.
+  const showHost = enginesSpanMultipleHosts((snapshot?.engines ?? []).map((e) => e.endpoint))
 
   // The identity of "all models" is no identity at all: there is no one model,
   // status or deployment to describe. The "All Engines" overview panel is the
@@ -56,10 +61,10 @@ export function EngineStatusPanel({ panel }: PanelContentProps) {
 
   if (target.status !== 'resolved') return <EnginePanelNotice resolution={target} />
 
-  return <EngineIdentity engine={target.engine} />
+  return <EngineIdentity engine={target.engine} showHost={showHost} />
 }
 
-function EngineIdentity({ engine }: { engine: EngineSnapshot }) {
+function EngineIdentity({ engine, showHost }: { engine: EngineSnapshot; showHost: boolean }) {
   const { model, loaded_models: loaded } = engine
   // The fork's local rename, which upstream has nothing equivalent to (no
   // per-engine label exists anywhere in its tree): an operator's name for an
@@ -135,6 +140,10 @@ function EngineIdentity({ engine }: { engine: EngineSnapshot }) {
           iconSrc={engineIconPath(engine.engine_type)}
         />
         <DeploymentChip mode={engine.deployment_mode} />
+        {/* Only when something is elsewhere: on a one-host dashboard every panel
+            is on this machine and the label is noise; the moment a second engine
+            answers on another box, this is the chip that says which is which. */}
+        {showHost && <HostChip endpoint={engine.endpoint} />}
         {engine.gpu_indexes && engine.gpu_indexes.length > 0 && (
           <EngineChip label={formatGpuIndexes(engine.gpu_indexes)} />
         )}

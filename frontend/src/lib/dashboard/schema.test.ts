@@ -40,7 +40,7 @@ describe('DASHBOARD_SCHEMA_VERSION', () => {
     // document rather than saving a lossy copy of it. Pinned as a literal so a
     // bump is a deliberate edit — `migrations.test.ts` fails if no step reaches
     // it, and this fails if it moves without anyone deciding to.
-    expect(DASHBOARD_SCHEMA_VERSION).toBe(5)
+    expect(DASHBOARD_SCHEMA_VERSION).toBe(6)
   })
 })
 
@@ -518,6 +518,52 @@ describe('the engines section', () => {
 
   it('leaves the section absent on documents with no stored keys, which is the CLI-only state', () => {
     expect(parseDashboardDocument(rawDocument())?.engines).toBeUndefined()
+  })
+
+  it('carries the engine type that turns an entry into a monitored endpoint', () => {
+    // An entry with a type is the server's instruction to poll that endpoint, so
+    // a parse that dropped it would quietly un-adopt a remote engine the moment
+    // the dialog saved anything else.
+    const document = parseDashboardDocument({
+      ...rawDocument(),
+      engines: {
+        endpoints: [
+          { endpoint: 'http://192.168.1.202:8080', api_key: '', engine_type: 'Vllm' },
+          { endpoint: 'http://127.0.0.1:18500', api_key: '…f3a9' },
+        ],
+      },
+    })
+
+    expect(document?.engines).toEqual({
+      endpoints: [
+        { endpoint: 'http://192.168.1.202:8080', api_key: '', engine_type: 'Vllm' },
+        { endpoint: 'http://127.0.0.1:18500', api_key: '…f3a9' },
+      ],
+    })
+
+    // And it survives the trip back out, which is the half that reaches the host
+    // file the collector reads.
+    const written = JSON.parse(serializeDashboardDocument(document!))
+    expect(written.engines.endpoints).toEqual([
+      { endpoint: 'http://192.168.1.202:8080', api_key: '', engine_type: 'Vllm' },
+      { endpoint: 'http://127.0.0.1:18500', api_key: '', engine_type: undefined },
+    ])
+  })
+
+  it('keeps the key and drops an engine type no engine answers to', () => {
+    // Lowercase is how the wire form of an engine type looks in a hand-edited
+    // document and in half of these engines' own docs. Losing the key over it
+    // would be the worse half of the mistake, so the type goes and the row stays.
+    const document = parseDashboardDocument({
+      ...rawDocument(),
+      engines: {
+        endpoints: [{ endpoint: 'http://192.168.1.202:8080', api_key: '…ab12', engine_type: 'vllm' }],
+      },
+    })
+
+    expect(document?.engines).toEqual({
+      endpoints: [{ endpoint: 'http://192.168.1.202:8080', api_key: '…ab12' }],
+    })
   })
 
   it('skips entries that are not endpoint/key pairs', () => {

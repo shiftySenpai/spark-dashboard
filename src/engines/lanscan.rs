@@ -411,6 +411,21 @@ fn service_name(body: &serde_json::Value) -> Option<String> {
         .map(|s| s.to_ascii_lowercase())
 }
 
+/// Whether the route the dashboard actually polls demands a credential.
+///
+/// A `/health` that answers in the open says nothing about `/metrics`: the live
+/// Strata front serves one anonymously and gates the other behind a bearer
+/// token, so an operator who monitors what this reports gets an engine that
+/// reads as serving with no metrics forever — and asks for a key only after the
+/// panel is already green and empty. Only `401`/`403` count: a `404` (llama.cpp
+/// serves no `/metrics`) or an unreachable route is not a credential question.
+async fn metrics_need_key(http: &EngineHttp) -> bool {
+    match http.get("/metrics").send().await {
+        Ok(response) => matches!(response.status().as_u16(), 401 | 403),
+        Err(_) => false,
+    }
+}
+
 /// Identify whatever answers at `endpoint`, using read-only routes only.
 ///
 /// `None` means nothing answered at all. Otherwise a [`Finding`] whose
@@ -446,12 +461,18 @@ pub async fn classify(http: &EngineHttp) -> Option<Finding> {
             ("strata", EngineType::Strata),
         ] {
             if service.contains(needle) {
+                let needs_key = metrics_need_key(http).await;
                 return Some(Finding {
                     endpoint,
                     engine_type: Some(engine_type),
                     confident: true,
-                    evidence: format!("GET /health names itself {service}"),
-                    needs_key: false,
+                    evidence: match needs_key {
+                        true => {
+                            format!("GET /health names itself {service}; GET /metrics needs a key")
+                        }
+                        false => format!("GET /health names itself {service}"),
+                    },
+                    needs_key,
                 });
             }
         }
@@ -460,12 +481,17 @@ pub async fn classify(http: &EngineHttp) -> Option<Finding> {
     // llama.cpp stamps every reply with `Server: llama.cpp/<version>`, which is
     // how `llamacpp::identify` recognises it locally too.
     if server.contains("llama.cpp") || server.contains("llama-server") {
+        let needs_key = metrics_need_key(http).await;
+        let server = server.trim();
         return Some(Finding {
             endpoint,
             engine_type: Some(EngineType::LlamaCpp),
             confident: true,
-            evidence: format!("GET /health replies Server: {}", server.trim()),
-            needs_key: false,
+            evidence: match needs_key {
+                true => format!("GET /health replies Server: {server}; GET /metrics needs a key"),
+                false => format!("GET /health replies Server: {server}"),
+            },
+            needs_key,
         });
     }
 
@@ -836,6 +862,51 @@ mod tests {
         .await;
         let finding = classify(&http(&server.url)).await.expect("a finding");
         assert_eq!(finding.engine_type, Some(EngineType::LlamaCpp));
+    }
+
+    #[tokio::test]
+    async fn a_public_health_over_a_guarded_metrics_route_still_asks_for_a_key() {
+        // The shape the live Strata front actually has: `/health` answers in the
+        // open and names itself, `/metrics` is 401. Identification came from a
+        // route that carries no data, so it says nothing about the one the
+        // dashboard polls — and `needs_key: false` here sends the operator to
+        // Monitor a server that then reads as serving with no metrics forever.
+        let server = TestServer::start(|request| match request.path.as_str() {
+            "/health" => (200, r#"{"status":"ok","service":"strata"}"#.to_string()),
+            _ => (401, r#"{"detail":"Unauthorized"}"#.to_string()),
+        })
+        .await;
+        let finding = classify(&http(&server.url)).await.expect("a finding");
+        assert_eq!(finding.engine_type, Some(EngineType::Strata));
+        assert!(
+            finding.needs_key,
+            "an open /health proves nothing about /metrics: {}",
+            finding.evidence
+        );
+        assert!(
+            finding.evidence.contains("/metrics"),
+            "the evidence must name the route that needs the key: {}",
+            finding.evidence
+        );
+    }
+
+    #[tokio::test]
+    async fn a_health_and_metrics_pair_that_are_both_open_needs_no_key() {
+        // The other half: a 404 on `/metrics` (llama.cpp serves none) is not a
+        // credential question, and asking for a key the server would reject is
+        // its own kind of wrong.
+        let server = TestServer::start_with_headers(|request| match request.path.as_str() {
+            "/health" => (
+                200,
+                "{}".to_string(),
+                vec![("Server", "llama.cpp/1443-b7a17323b".to_string())],
+            ),
+            _ => (404, String::new(), Vec::new()),
+        })
+        .await;
+        let finding = classify(&http(&server.url)).await.expect("a finding");
+        assert_eq!(finding.engine_type, Some(EngineType::LlamaCpp));
+        assert!(!finding.needs_key, "{}", finding.evidence);
     }
 
     #[tokio::test]

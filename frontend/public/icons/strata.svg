@@ -1,11 +1,14 @@
-<!-- Strata engine mark. Strata ships no logo, so this is a designed stand-in,
-     not an official mark — same status as infernix.svg beside it. Stacked
-     strata layers, in the dashboard's green; swap in an official mark the day
-     the project ships one. Drawn for the white logo tile. -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <g fill="#76B900">
-    <path d="M16 3 31 10.5 16 18 1 10.5Z"/>
-    <path d="M1 15.5 16 23l15-7.5v4L16 27 1 19.5Z" opacity=".72"/>
-    <path d="M1 21.5 16 29l15-7.5v4L16 33 1 25.5Z" opacity=".45"/>
-  </g>
+<!-- Strata engine mark — the project's own mark, not a stand-in. Taken from
+     Strata/apps/host/public/brand/strata-mark-dark.svg (the README's logo art).
+     Strata ships the mark in a dark and a light variant whose outer bars flip
+     (#eef1f3 on dark, #221e1f on light); this is the dark one, because the
+     dashboard's chips are a dark surface. The source file carries an embedded
+     C2PA provenance manifest, dropped here — it names a parent manifest that
+     does not travel with this file, so kept it would only ever be unreadable. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="4 8 40 32" fill="none" role="img" aria-label="Strata">
+<!-- viewBox trimmed to the ink bounds (48-unit art inks x5-43, y9-39): the
+     source file's square padding is right for an app icon and wrong for an 18px
+     chip, where it renders this mark smaller than its neighbours. Drawing
+     verbatim, only the surrounding whitespace removed. -->
+<rect x="11" y="9" width="26" height="7" rx="3.5" fill="#eef1f3"></rect><rect x="5" y="20.5" width="38" height="7" rx="3.5" fill="#34d399"></rect><rect x="11" y="32" width="26" height="7" rx="3.5" fill="#eef1f3"></rect>
 </svg>

@@ -50,7 +50,7 @@ export function EngineStatusStrip() {
               aria-label={tooltip}
               className={`inline-block h-2 w-2 rounded-full ${STATUS_CLASS[type]}`}
             />
-            <img src={engineIconSrc(engine.engine_type)} alt="" className="h-3.5 w-3.5" />
+            <img src={engineIconSrc(engine.engine_type)} alt="" className="h-[21px] w-[21px]" />
             <span className="text-sm text-zinc-400 font-normal">
               {engineDisplayName(engine.engine_type)}
             </span>

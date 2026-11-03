@@ -203,11 +203,10 @@ export function engineIconPath(engineType: EngineType): string {
     Sglang: '/icons/sglang.svg',
     Ollama: '/icons/ollama.svg',
     LlamaCpp: '/icons/llamacpp.svg',
-    // None of these three ships a logo, so all three are designed stand-ins:
-    // stacked strata layers in green, a flame in fuchsia, hexagonal basalt
-    // columns in teal. Hue is the fastest cue at the 12px these chips render
-    // at, so no two marks may share one — swap in an official mark the day
-    // either project ships it.
+    // Strata and Infernix ship their own marks and these are those files, so
+    // the chip says the project's name in the project's own drawing. Basalt is
+    // still the designed stand-in our repo drew for it. Each icon's comment
+    // names the file it came from and what was dropped to fit an 18px chip.
     Strata: '/icons/strata.svg',
     Infernix: '/icons/infernix.svg',
     Basalt: '/icons/basalt.svg',

@@ -1,9 +1,9 @@
-<!-- Basalt engine mark. Basalt ships no logo, so this is a designed stand-in,
-     not an official mark — same status as strata.svg and infernix.svg beside it.
+<!-- Basalt engine mark. Still a designed stand-in rather than Basalt's own
+     mark, which this repo has not adopted — the other two that were stand-ins,
+     strata.svg and infernix.svg, now carry those projects' own drawings.
      Columnar jointing, the hexagonal pillars basalt breaks into, for the name.
-     Teal because the other engine chips already own blue (vLLM), orange
-     (llama.cpp), green (Strata) and fuchsia (Infernix), and these render at 12px
-     where hue is the fastest cue. -->
+     Teal because vLLM owns blue and llama.cpp orange, and these render at 18px
+     where hue is still the fastest cue at a glance. -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
   <g fill="#0d9488">
     <path d="M2 16.2 6 12l4 4.2V30H2Z" opacity=".78" />

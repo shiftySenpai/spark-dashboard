@@ -118,6 +118,12 @@ and go, and one with nothing loaded is running and idle.
 - Header status indicator with honest failure reasons, plus a test-connection
   probe against the in-progress (unsaved) edit
 
+**Local logging** (opt-in, independent of HEC)
+- Keeps events in a JSONL file on this host and metric history in a local
+  SQLite store, each switched on separately and pruned by one age
+- The **History** panel reads that store back: any metric over 15 min – 24 h,
+  aggregated min / max / avg / median, one line per GPU or per engine
+
 **Dashboard** (arranged by you, stored on the server)
 
 Not a fixed layout with a few toggles: every metric is a panel you place, and a
@@ -213,7 +219,8 @@ build from source on the host.
 ### Option A — via cargo (recommended)
 
 ```bash
-# On the host. Requires Rust 1.95+, NVIDIA drivers, and internet access.
+# On the host. Requires Rust 1.95+, a C compiler (the bundled SQLite needs
+# `cc`), NVIDIA drivers, and internet access.
 cargo install spark-dashboard
 sudo ~/.cargo/bin/spark-dashboard service install
 systemctl status spark-dashboard
@@ -698,11 +705,59 @@ Dashboard Studio definitions over this data: **Spark Dashboard** (metric
 events, `mstats`) and **Spark Dashboard (Events)** (plain events, `stats`),
 generated from one definition by `Splunk-App/tools/to-events-mode.js`.
 
+### Local logging (opt-in)
+
+Splunk is not the only place this data can go. Two **local** sinks write to this
+host's state directory instead, and each is switched on separately — the same
+"Settings → Local logging" dialog that governs HEC, in its own section. Nothing
+is written until a sink is switched on: a fresh instance creates no files at all
+and matches upstream's behaviour exactly.
+
+- **Events file** — `events.jsonl`, one JSON object per line, in the same
+  envelope HEC gets (minus the index, since it is not routed anywhere):
+  the startup record, GPU throttle / power-cap events, and each engine's model
+  identity. Rotates at `--events-file-max-mb` (default 50) into five gzipped
+  generations, mode `0600`.
+- **Metric store** — `history.sqlite`, the host and per-engine samples at the
+  dashboard's own 1 s cadence, so "what was GPU 2 doing at 03:00" is answerable
+  after the browser tab that saw it is closed. Disk and network throughput are
+  deliberately absent: they are per-second rates, and averaging one alongside
+  gauges invites a comparison that means nothing.
+- **Retention** — one age for both sinks, default 24 h, editable 1–168 h in the
+  dialog. It is pruned by whichever limit bites first: that age, or
+  `--store-max-bytes` (default 1 GB). Below `--store-min-free-bytes` (default
+  5 GB) free space the store stops writing and the status says why — filling the
+  disk while collecting telemetry is a worse failure than not collecting it.
+- **Switching off stops the writes and keeps the data.** The status keeps
+  reporting the real size of what is stored, so "off" never reads as "gone".
+- **The store is history, not a delivery queue.** It never buffers anything for
+  HEC and replays nothing to it; the two sinks fail and recover independently.
+
+Sizes and paths are flags or environment, never browser-editable: the dashboard
+write endpoint is unauthenticated, so a disk limit a caller can choose is not a
+limit.
+
+```
+spark-dashboard --store-max-bytes 5368709120 --store-min-free-bytes 10737418240
+SPARK_DASHBOARD_EVENTS_FILE_MAX_MB=200          # rotate the event file sooner
+
+curl -s 'localhost:3000/api/history/metrics'                          # what is stored
+curl -s 'localhost:3000/api/history?metric=gpu.utilization_pct&range=86400&agg=median'
+curl -s localhost:3000/api/export-status | jq .local                  # rows, bytes, why it stopped
+```
+
+The History panel labels the bucket it drew (`median · 1 min`), because an
+unlabelled one-minute average across a 24-hour axis is how a power-cap excursion
+disappears while the chart still looks authoritative. Design and the rejected
+alternatives are in [docs/adr/0007-local-sinks-jsonl-and-sqlite.md](docs/adr/0007-local-sinks-jsonl-and-sqlite.md).
+
 ## Development
 
 ### Prerequisites
 
-- **Local machine** (macOS or Linux): Node.js 20+, npm, rsync, ssh
+- **Local machine** (macOS or Linux): Node.js 20+, npm, rsync, ssh, and a C
+  compiler (`gcc`/`clang`) — the local metric store uses `rusqlite` with
+  `bundled`, which compiles SQLite from source
 - **Remote host**: Linux + NVIDIA drivers, Rust 1.95+, SSH access with key-based auth (no password prompts)
 - Optional: `brew install fswatch` for instant file-change detection (the
   watcher falls back to 2s polling without it)

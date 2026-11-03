@@ -160,6 +160,14 @@ export const PANEL_TYPES = {
   // other engine panel instead of being a fixed drawer. A line of container
   // output is long, and a tail has no window to cover.
   logs: { binds: 'engine', title: 'Logs', size: { w: 6, h: 4 }, windowed: false },
+  // ── History (ADR 0007) ──────────────────────────────────────────────────
+  // Reads the local store rather than the live stream, so it is the one panel
+  // whose span is its own control: the panel `window` is how far back the live
+  // buffers reach, which for a 24-hour chart is the wrong number by three
+  // orders of magnitude. It binds to nothing because it draws one line per
+  // stored scope — every GPU, or every engine — which is the grouping an
+  // operator asks a history question with.
+  history: { binds: 'none', title: 'History', size: { w: 6, h: 4 }, windowed: false },
 } as const satisfies Record<string, PanelTypeSpec>
 
 /** A panel type this build implements. */

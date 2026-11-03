@@ -20,6 +20,64 @@ export interface ExportStatus {
   last_error: string | null
   /** Snapshots dropped by the idle gate, the down state, or backlog overflow. */
   dropped_count: number
+  /**
+   * The local sinks (ADR 0007), riding along in the same reply because an
+   * operator comparing "is Splunk getting it" with "is the disk getting it"
+   * should be reading one answer. Optional: a server older than the block simply
+   * does not report it, which reads as "not known", not as "off".
+   */
+  local?: LocalSinkStatus
+}
+
+/** What the JSONL event file and the metric store are doing right now. */
+export interface LocalSinkStatus {
+  store_enabled: boolean
+  events_enabled: boolean
+  store_rows: number
+  /**
+   * Bytes the store file occupies. This holds its **high-water mark**: SQLite
+   * reuses freed pages instead of returning them, so pruning rows does not
+   * shrink the file and the cap reads as a ceiling rather than as space an
+   * operator gets back.
+   */
+  store_bytes: number
+  events_bytes: number
+  retention_hours: number
+  store_max_bytes: number
+  store_min_free_bytes: number
+  /** `"disk-space"`, `"write-failed"`, `"store-unavailable"`,
+   *  `"events-unavailable"`. */
+  error: string | null
+}
+
+/** Machine code → the sentence an operator acts on. */
+export function localErrorCopy(code: string | null): string | null {
+  switch (code) {
+    case null:
+      return null
+    case 'disk-space':
+      return 'paused: not enough free disk'
+    case 'write-failed':
+      return 'paused: a write failed'
+    case 'store-unavailable':
+      return 'paused: the metric store could not be opened'
+    case 'events-unavailable':
+      return 'paused: the event file could not be opened'
+    default:
+      return `paused: ${code}`
+  }
+}
+
+/**
+ * One line about both sinks, or the reason there is nothing to report.
+ * `undefined` is a server that predates the block, which is "not known" — not
+ * "off", which would tell an operator to switch on something already running.
+ */
+export function localStatusLine(local: LocalSinkStatus | undefined): string {
+  if (local === undefined) return 'not reporting'
+  if (!local.store_enabled && !local.events_enabled) return 'off'
+  if (local.store_enabled && local.events_enabled) return 'writing events and history'
+  return local.store_enabled ? 'writing history' : 'writing events'
 }
 
 /** What the Test-connection probe found. */

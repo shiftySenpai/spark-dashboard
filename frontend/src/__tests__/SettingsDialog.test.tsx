@@ -58,7 +58,7 @@ describe('SettingsDialog', () => {
     expect(screen.getByText('Engine API keys')).toBeInTheDocument()
     expect(screen.queryByText(/HEC token/i)).not.toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Splunk HEC' }))
+    await userEvent.click(screen.getByRole('button', { name: /^Splunk HEC/ }))
     expect(screen.getByLabelText(/HEC URL/i)).toBeInTheDocument()
     expect(screen.queryByText('Engine API keys')).not.toBeInTheDocument()
   })
@@ -69,7 +69,7 @@ describe('SettingsDialog', () => {
     } as unknown as MetricsSnapshot
 
     renderDialog()
-    await userEvent.click(screen.getByRole('button', { name: 'Engines' }))
+    await userEvent.click(screen.getByRole('button', { name: /^Engines/ }))
     expect(screen.getByText('Read from the engine’s own configuration')).toBeInTheDocument()
   })
 

@@ -1,9 +1,12 @@
 import { describe, it, expect } from 'vitest'
 import {
+  DASHBOARD_DEFAULTS,
   DASHBOARD_SCHEMA_VERSION,
   DEFAULT_TIME_WINDOW,
   panelTitle,
   parseDashboardDocument,
+  RETENTION_HOURS_MAX,
+  RETENTION_HOURS_MIN,
   serializeDashboardDocument,
 } from './schema'
 import { FOLLOW } from './bindings'
@@ -37,7 +40,7 @@ describe('DASHBOARD_SCHEMA_VERSION', () => {
     // document rather than saving a lossy copy of it. Pinned as a literal so a
     // bump is a deliberate edit — `migrations.test.ts` fails if no step reaches
     // it, and this fails if it moves without anyone deciding to.
-    expect(DASHBOARD_SCHEMA_VERSION).toBe(4)
+    expect(DASHBOARD_SCHEMA_VERSION).toBe(5)
   })
 })
 
@@ -604,5 +607,97 @@ describe('the engines section', () => {
       'http://127.0.0.1:18501',
     ])
     expect(parseDashboardDocument(written)).toEqual(first)
+  })
+})
+
+describe('the logging section', () => {
+  it('is absent until an operator enables a sink', () => {
+    const document = parseDashboardDocument(rawDocument())
+    expect(document).not.toBeNull()
+    expect(document!.logging).toBeUndefined()
+
+    // And serializing such a document writes no section: "never configured" is
+    // what absence means here too, and it is what upstream's build expects.
+    expect(JSON.parse(serializeDashboardDocument(document!)).logging).toBeUndefined()
+  })
+
+  it('keeps both switches and the retention age across a round trip', () => {
+    const document = parseDashboardDocument({
+      ...rawDocument(),
+      logging: { events_file: true, metrics_store: false, retention_hours: 6 },
+    })
+    expect(document).not.toBeNull()
+    expect(document!.logging).toEqual({
+      events_file: true,
+      metrics_store: false,
+      retention_hours: 6,
+    })
+
+    const written = JSON.parse(serializeDashboardDocument(document!))
+    expect(written.logging).toEqual({
+      events_file: true,
+      metrics_store: false,
+      retention_hours: 6,
+    })
+    expect(parseDashboardDocument(written)).toEqual(document)
+  })
+
+  it('writes both switches off rather than dropping the section', () => {
+    // The difference from `export` and `engines` is deliberate: the dialog's
+    // "turn both off" Save must reach the server as an answer, not as silence,
+    // or the sinks stay on with the settings the operator just rejected.
+    const document = parseDashboardDocument({
+      ...rawDocument(),
+      logging: { events_file: true, metrics_store: true, retention_hours: 24 },
+    })
+    document!.logging = { events_file: false, metrics_store: false, retention_hours: 24 }
+
+    const written = JSON.parse(serializeDashboardDocument(document!))
+    expect(written.logging).toEqual({
+      events_file: false,
+      metrics_store: false,
+      retention_hours: 24,
+    })
+  })
+
+  it('clamps retention to the range the server enforces', () => {
+    // A hand-edited 9999 must not become a store that outlives the disk, and a
+    // 0 must not prune every sample the moment it is written.
+    const high = parseDashboardDocument({
+      ...rawDocument(),
+      logging: { events_file: false, metrics_store: true, retention_hours: 9999 },
+    })
+    expect(high!.logging!.retention_hours).toBe(RETENTION_HOURS_MAX)
+
+    const low = parseDashboardDocument({
+      ...rawDocument(),
+      logging: { events_file: false, metrics_store: true, retention_hours: 0 },
+    })
+    expect(low!.logging!.retention_hours).toBe(RETENTION_HOURS_MIN)
+
+    // A retention that is not a number at all is the default, not NaN.
+    const junk = parseDashboardDocument({
+      ...rawDocument(),
+      logging: { events_file: false, metrics_store: true, retention_hours: 'yesterday' },
+    })
+    expect(junk!.logging!.retention_hours).toBe(DASHBOARD_DEFAULTS.retentionHours)
+  })
+
+  it('reads a missing or wrong-typed switch as off', () => {
+    const document = parseDashboardDocument({
+      ...rawDocument(),
+      logging: { events_file: 'yes', retention_hours: 12 },
+    })
+    expect(document!.logging).toEqual({
+      events_file: false,
+      metrics_store: false,
+      retention_hours: 12,
+    })
+  })
+
+  it('is dropped when the section is not an object', () => {
+    const document = parseDashboardDocument({ ...rawDocument(), logging: 'stdout' })
+    expect(document).not.toBeNull()
+    expect(document!.logging).toBeUndefined()
   })
 })

@@ -14,6 +14,43 @@ pub struct GpuEvent {
     pub detail: String,
 }
 
+/// What identifies one recurring condition: the card, the kind, and the sentence.
+/// `detail` is part of the identity because two different throttle reasons share
+/// `event_type: "throttle"` and an operator needs both of them.
+pub type ActiveEvent = (Option<u32>, String, String);
+
+fn identity(event: &GpuEvent) -> ActiveEvent {
+    (
+        event.gpu_index,
+        event.event_type.clone(),
+        event.detail.clone(),
+    )
+}
+
+/// Edge-trigger the repeating GPU events.
+///
+/// NVML reports *currently asserted* throttle reasons, so a card that hits its
+/// power cap and sits there produces one identical event every second. On the
+/// reference host that re-assertion is roughly a tenth of everything sent to
+/// Splunk, and it would be a tenth of `events.jsonl` and of the Splunk index too.
+/// Deduping **here**, in the producer, is the one place that fixes all three
+/// consumers at once — the UI's event list, the HEC stream, and the local file —
+/// which is why it is not done in either sink.
+///
+/// `active` is replaced with what this tick asserted rather than accumulating,
+/// so a condition that ends and starts again is a new event: the set can forget.
+/// The cost of that honesty is that the file and the index no longer show how
+/// long a throttle lasted — the temperature and power panels still do.
+pub fn dedup_repeating(events: Vec<GpuEvent>, active: &mut Vec<ActiveEvent>) -> Vec<GpuEvent> {
+    let fresh: Vec<GpuEvent> = events
+        .iter()
+        .filter(|event| !active.contains(&identity(event)))
+        .cloned()
+        .collect();
+    *active = events.iter().map(identity).collect();
+    fresh
+}
+
 /// Converts an NVML result into an Option, treating `NotSupported` as `None`
 /// and logging a warning for other errors.
 #[cfg(target_os = "linux")]
@@ -421,5 +458,73 @@ mod tests {
             let events = detect_gpu_events(&[], 1000);
             assert!(events.is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod repeating_event_tests {
+    use super::*;
+
+    fn event(detail: &str) -> GpuEvent {
+        GpuEvent {
+            timestamp_ms: 1_000,
+            gpu_index: Some(0),
+            event_type: "throttle".into(),
+            detail: detail.into(),
+        }
+    }
+
+    #[test]
+    fn a_condition_that_holds_is_reported_once() {
+        let mut active = Vec::new();
+        let tick = || vec![event("power")];
+
+        assert_eq!(
+            dedup_repeating(tick(), &mut active).len(),
+            1,
+            "first assertion"
+        );
+        for _ in 0..300 {
+            assert!(
+                dedup_repeating(tick(), &mut active).is_empty(),
+                "a card pinned at its power cap must not repeat"
+            );
+        }
+    }
+
+    #[test]
+    fn a_condition_that_ends_and_returns_is_reported_again() {
+        let mut active = Vec::new();
+        assert_eq!(dedup_repeating(vec![event("power")], &mut active).len(), 1);
+        // The throttle clears: the set has to forget it, or a second excursion
+        // hours later is invisible.
+        assert!(dedup_repeating(Vec::new(), &mut active).is_empty());
+        assert_eq!(dedup_repeating(vec![event("power")], &mut active).len(), 1);
+    }
+
+    #[test]
+    fn distinct_conditions_on_the_same_card_are_distinct_events() {
+        let mut active = Vec::new();
+        // Both share event_type "throttle"; the sentence is what separates them.
+        assert_eq!(dedup_repeating(vec![event("power")], &mut active).len(), 1);
+        assert_eq!(
+            dedup_repeating(vec![event("thermal")], &mut active).len(),
+            1,
+            "a second reason on the same card is news"
+        );
+    }
+
+    #[test]
+    fn the_same_condition_on_two_cards_is_two_events() {
+        let mut active = Vec::new();
+        let both = || {
+            vec![event("power"), {
+                let mut other = event("power");
+                other.gpu_index = Some(1);
+                other
+            }]
+        };
+        assert_eq!(dedup_repeating(both(), &mut active).len(), 2);
+        assert!(dedup_repeating(both(), &mut active).is_empty());
     }
 }

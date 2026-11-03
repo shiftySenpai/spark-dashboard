@@ -43,6 +43,9 @@ describe('the panel type vocabulary', () => {
       'engine-spec-decode',
       'inference-timeline',
       'logs',
+      // Reading the past is a different act from watching the present, so it is
+      // its own type rather than a mode on the live panels (ADR 0007).
+      'history',
     ])
   })
 

@@ -76,13 +76,26 @@ const addHecMetricsMode: DashboardMigration = {
 }
 
 /**
+ * v4 → v5: the optional `logging` section arrived, naming which local sinks are
+ * enabled and how long they keep data (ADR 0007). Additive — an absent section
+ * means no local logging, which is what every v4 document had and what upstream
+ * does — so nothing is rewritten; the runner stamps the version. (The section is
+ * a projection: the server keeps the truth in `sinks.json` and strips it from
+ * the bytes it stores.)
+ */
+const addLocalLogging: DashboardMigration = {
+  from: 4,
+  migrate: (document) => ({ ...document }),
+}
+
+/**
  * The real path, targeting the current version.
  *
  * Adding a migration means appending it here, bumping
  * `DASHBOARD_SCHEMA_VERSION`, and adding a fixture to `migrations.test.ts`.
  */
 export const DASHBOARD_MIGRATION_PATH: MigrationPath = {
-  migrations: [addPageSource, addEngineKeys, addHecMetricsMode],
+  migrations: [addPageSource, addEngineKeys, addHecMetricsMode, addLocalLogging],
   target: DASHBOARD_SCHEMA_VERSION,
 }
 

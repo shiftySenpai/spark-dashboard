@@ -1,5 +1,5 @@
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, FromRef, State};
+use axum::extract::{DefaultBodyLimit, FromRef, Query, State};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::Router;
@@ -12,6 +12,7 @@ use tower_http::cors::CorsLayer;
 use crate::config_store::{ConfigStore, MAX_DOCUMENT_BYTES};
 use crate::engines::keys::{self, SharedEngineKeys};
 use crate::hec::{self, SharedExportStatus, SharedHecConfig};
+use crate::sinks::{self, SharedLocalStatus, SharedSinksConfig, SinkPaths};
 
 #[derive(Embed)]
 #[folder = "frontend/dist"]
@@ -50,6 +51,15 @@ pub struct AppState {
     pub hec_insecure: bool,
     /// What the exporter is doing right now, published by the exporter task.
     pub export_status: SharedExportStatus,
+    /// Which local sinks the operator enabled (ADR 0007). The mirror of
+    /// `<state-dir>/sinks.json`, refreshed by the write paths and by the sink
+    /// task re-reading the file, so a save takes effect on the next tick.
+    pub sinks_config: SharedSinksConfig,
+    /// Where the local sinks write: the config file, the store, the event file.
+    pub sink_paths: SinkPaths,
+    /// What the local sinks are doing right now, published by the sink task and
+    /// served as the `local` block of `/api/export-status`.
+    pub local_status: SharedLocalStatus,
     /// Hostname stamped into HEC events, so `_host` identifies this machine
     /// rather than the receiving Splunk host.
     pub hostname: String,
@@ -75,6 +85,12 @@ pub fn create_router(state: AppState) -> Router {
         // with control-plane messages (ADR 0001).
         .route("/export-status", get(get_export_status))
         .route("/export/test", post(test_export))
+        // Local history (ADR 0007): stored samples, bucketed at read time, and
+        // the metric list the panel's picker offers. HTTP rather than the
+        // WebSocket — this is a request the operator makes by changing a
+        // control, not a firehose (ADR 0001).
+        .route("/history", get(get_history))
+        .route("/history/metrics", get(get_history_metrics))
         // Engine key verification: one probe per click, never on a timer.
         .route("/engine-key/test", post(test_engine_key))
         // Read once by the header badge. Plain text, like `/healthz` —
@@ -153,6 +169,12 @@ async fn get_dashboard(State(state): State<AppState>) -> impl IntoResponse {
             // which endpoints hold a key, masked, and can never read one back.
             let engine_keys = state.engine_keys.read().await.clone();
             let body = keys::project_keys_into_document(&body, &engine_keys).unwrap_or(body);
+            // And a third time for the local sinks: which are on and how long
+            // they keep data, projected from `sinks.json`. Nothing to mask here,
+            // and the caps are deliberately absent — they are flags, not
+            // document content, and the dialog reads them from the status.
+            let sinks = state.sinks_config.read().await.clone();
+            let body = sinks::project_sinks_into_document(&body, &sinks).unwrap_or(body);
             (
                 axum::http::StatusCode::OK,
                 [
@@ -264,8 +286,24 @@ async fn put_dashboard(State(state): State<AppState>, body: Bytes) -> impl IntoR
         *state.engine_keys.write().await = new_keys;
     }
 
+    // The local sinks are the third instance of the same rule: the document
+    // carries the section, `sinks.json` stores it, and what lands on disk is
+    // layout. Absent means both sinks off — which is what a dialog that turned
+    // both off sends, and the state every instance starts in.
+    let sinks = sinks::sinks_from_document(&with_keys).unwrap_or_default();
+    if let Err(err) = sinks::save_sinks_config(&state.sink_paths.config, &sinks).await {
+        tracing::warn!(
+            "writing the local sink configuration {} failed: {err}",
+            state.sink_paths.config.display()
+        );
+    }
+    // The sink task re-reads the file too, but only on a tick — and an idle
+    // host has no ticks, so a save reaches it immediately through this view.
+    *state.sinks_config.write().await = sinks;
+
     let without_hec = hec::strip_hec_from_document(&with_keys).unwrap_or_else(|| with_keys.clone());
     let bytes = keys::strip_keys_from_document(&without_hec).unwrap_or(without_hec);
+    let bytes = sinks::strip_sinks_from_document(&bytes).unwrap_or(bytes);
 
     match state.config.store(&bytes).await {
         Ok(()) => no_content(&state),
@@ -309,7 +347,85 @@ async fn delete_dashboard(State(state): State<AppState>) -> impl IntoResponse {
 /// copy) and the dropped-snapshot counter.
 async fn get_export_status(State(state): State<AppState>) -> impl IntoResponse {
     let status = state.export_status.lock().await.clone();
-    axum::Json(status).into_response()
+    // The local sinks ride along as one block rather than a second endpoint:
+    // the settings dialog already polls this route, and an operator comparing
+    // "is Splunk getting it" with "is the disk getting it" should be reading one
+    // answer, not reconciling two.
+    let local = state
+        .local_status
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    match serde_json::to_value(status) {
+        Ok(mut value) => {
+            if let Some(object) = value.as_object_mut() {
+                match serde_json::to_value(local) {
+                    Ok(local) => object.insert("local".to_string(), local),
+                    Err(_) => None,
+                };
+            }
+            axum::Json(value).into_response()
+        }
+        Err(_) => axum::Json(serde_json::Value::Null).into_response(),
+    }
+}
+
+/// The metric names the local store holds series for. With the store off the
+/// list is empty, which is the panel's cue to say "enable local storage" rather
+/// than to draw an empty chart.
+async fn get_history_metrics(State(state): State<AppState>) -> impl IntoResponse {
+    let metrics = sinks::stored_metrics(&state.sink_paths.store).await;
+    axum::Json(serde_json::json!({ "metrics": metrics })).into_response()
+}
+
+/// `GET /api/history` — one metric over one range, bucketed.
+///
+/// Answers `200` with no series when there is nothing stored, including when the
+/// store is switched off: "no history yet" is the honest state of a fresh
+/// instance, and a 404 would make a disabled feature look like a broken panel.
+async fn get_history(
+    State(state): State<AppState>,
+    Query(params): Query<HistoryParams>,
+) -> impl IntoResponse {
+    let request = sinks::store::HistoryRequest {
+        metric: params.metric.unwrap_or_default(),
+        range_seconds: params.range.and_then(|v| v.parse().ok()).unwrap_or(3_600),
+        bucket_seconds: params.bucket.and_then(|v| v.parse().ok()).unwrap_or(0),
+        agg: match params.agg.as_deref() {
+            Some("min") => sinks::store::Agg::Min,
+            Some("max") => sinks::store::Agg::Max,
+            Some("median") => sinks::store::Agg::Median,
+            _ => sinks::store::Agg::Avg,
+        },
+        scopes: params
+            .scope
+            .map(|list| {
+                list.split(',')
+                    .map(str::trim)
+                    .filter(|scope| !scope.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    let reply = sinks::query_history(sinks::store::HistoryQuery::new(
+        state.sink_paths.store.clone(),
+        request,
+    ))
+    .await;
+    axum::Json(reply).into_response()
+}
+
+/// Everything arrives as strings, and every one of them is optional: a panel
+/// that has never been configured asks for the default hour of averages, which
+/// is a real answer rather than a validation failure.
+#[derive(serde::Deserialize, Default)]
+struct HistoryParams {
+    metric: Option<String>,
+    range: Option<String>,
+    bucket: Option<String>,
+    agg: Option<String>,
+    scope: Option<String>,
 }
 
 /// Posts the connectivity test event (in the configured metric mode)
@@ -493,6 +609,9 @@ mod tests {
             hec_path: state_dir.join("hec.json"),
             hec_insecure: false,
             export_status: Arc::new(Mutex::new(ExportStatus::disabled())),
+            sinks_config: Arc::new(RwLock::new(sinks::SinksConfig::default())),
+            sink_paths: SinkPaths::in_state_dir(state_dir),
+            local_status: Arc::new(std::sync::Mutex::new(sinks::LocalStatus::default())),
             hostname: "test-host".into(),
         };
         let app = create_router(state);
@@ -829,6 +948,21 @@ mod tests {
                 "last_ok_ms": null,
                 "last_error": null,
                 "dropped_count": 0,
+                // The local sinks report through the same route (ADR 0007), so
+                // "is Splunk getting it" and "is the disk getting it" are one
+                // answer. Both off is the default shape, and it is asserted in
+                // full because this object is the contract the dialog renders.
+                "local": {
+                    "store_enabled": false,
+                    "events_enabled": false,
+                    "store_rows": 0,
+                    "store_bytes": 0,
+                    "events_bytes": 0,
+                    "retention_hours": 24,
+                    "store_max_bytes": 0,
+                    "store_min_free_bytes": 0,
+                    "error": null,
+                },
             })
         );
     }
@@ -979,6 +1113,8 @@ mod tests {
             "a masked re-save after a revoke must not invent a key: {value}"
         );
     }
+
+    /// Adopting an endpoint is the same document transport carrying a second
 
     #[tokio::test]
     async fn the_stored_hec_token_is_masked_on_read_and_kept_on_empty_save() {

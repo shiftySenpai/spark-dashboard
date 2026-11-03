@@ -38,6 +38,7 @@ import { GpuPciePanel } from './panels/GpuPciePanel'
 import { GpuPowerPanel } from './panels/GpuPowerPanel'
 import { GpuTemperaturePanel } from './panels/GpuTemperaturePanel'
 import { GpuUtilizationPanel } from './panels/GpuUtilizationPanel'
+import { HistoryPanel } from './panels/HistoryPanel'
 import { InferenceTimelinePanel } from './panels/InferenceTimelinePanel'
 import { LogsPanel } from './panels/LogsPanel'
 import { MemoryPanel } from './panels/MemoryPanel'
@@ -75,6 +76,7 @@ const PANEL_CONTENT: Partial<Record<PanelType, ComponentType<PanelContentProps>>
   'engines-overview': EnginesOverviewPanel,
   'inference-timeline': InferenceTimelinePanel,
   logs: LogsPanel,
+  history: HistoryPanel,
 }
 
 /**

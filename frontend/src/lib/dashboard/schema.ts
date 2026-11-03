@@ -40,15 +40,29 @@ import { TIME_WINDOW_SECONDS, type TimeWindow } from '@/types/events'
  * - v2 added the optional per-page `source` (`lib/dashboard/pageSource`).
  * - v3 added the optional `engines` section: API keys the operator stored for
  *   engine front ends that serve `/metrics` behind a bearer token.
+ * - v4 added `export.hec.metrics_mode`.
+ * - v5 adds the optional `logging` section: which local sinks are enabled and
+ *   how long they keep data (ADR 0007). Additive, so its migration is an
+ *   identity — but an older build that parsed a v5 document would drop the
+ *   section on its next save and silently stop the operator's logging.
  */
-export const DASHBOARD_SCHEMA_VERSION = 4
+export const DASHBOARD_SCHEMA_VERSION = 5
 
 /** Defaults the exporter uses when the operator has not chosen an index. */
 export const DASHBOARD_DEFAULTS = {
   hecMetricsMode: 'metrics' as HecMetricsMode,
   hecIndex: 'metrics',
   hecEventsIndex: 'main',
+  /** Matches the server's `DEFAULT_RETENTION_HOURS`. */
+  retentionHours: 24,
 } as const
+
+/** How long a local sink may keep data, in hours. The ceiling is the server's
+ * `MAX_RETENTION_HOURS`; a document that asks for more is clamped, not refused,
+ * because refusing would put a saved dashboard into an error banner over a
+ * hand-edited number. */
+export const RETENTION_HOURS_MIN = 1
+export const RETENTION_HOURS_MAX = 168
 
 /** Time window a panel's chart covers when the operator has not chosen one. */
 export const DEFAULT_TIME_WINDOW: TimeWindow = '5m'
@@ -66,6 +80,28 @@ export interface DashboardDocument {
    * which is the state a CLI-only deployment stays in.
    */
   engines?: { endpoints: EngineEndpointKey[] }
+  /**
+   * Absent until the operator enables a local sink (ADR 0007). Presence with
+   * both flags false is what a save that turned both off writes; the server
+   * stores the section in `sinks.json`, never in the document it keeps.
+   */
+  logging?: LocalLoggingConfig
+}
+
+/**
+ * The `logging` section: which local sinks write, and for how long.
+ *
+ * Retention is the only size an operator may set. The byte caps and the paths
+ * are server flags and environment — a dashboard save is unauthenticated, so a
+ * disk limit a caller can choose is not a limit.
+ */
+export interface LocalLoggingConfig {
+  /** Append GPU/model/startup events to `<state-dir>/events.jsonl`. */
+  events_file: boolean
+  /** Store metric samples in `<state-dir>/history.sqlite`. */
+  metrics_store: boolean
+  /** Both sinks prune at this age. 1–168 hours. */
+  retention_hours: number
 }
 
 /**
@@ -177,6 +213,8 @@ export function parseDashboardDocument(raw: unknown): DashboardDocument | null {
   if (hecExport) document.export = hecExport
   const engines = readEngineKeys(raw.engines)
   if (engines) document.engines = engines
+  const logging = readLogging(raw.logging)
+  if (logging) document.logging = logging
 
   return document
 }
@@ -248,7 +286,28 @@ export function serializeDashboardDocument(document: DashboardDocument): string 
             })),
           },
         }),
+    // Unlike the two above, a `logging` section *is* written when both sinks are
+    // off: the dialog's Save writes both flags false, and the server's write path
+    // reads that as "turn both sinks off". Dropping the section instead would
+    // leave the previous setting on the server, which is not what the operator
+    // just clicked. The server strips it before storing, so nothing lands on disk
+    // here twice.
+    ...(document.logging === undefined
+      ? {}
+      : {
+          logging: {
+            events_file: document.logging.events_file,
+            metrics_store: document.logging.metrics_store,
+            retention_hours: clampRetentionHours(document.logging.retention_hours),
+          },
+        }),
   })
+}
+
+/** The retention the server will accept, from whatever the form holds. */
+export function clampRetentionHours(hours: number): number {
+  if (!Number.isFinite(hours)) return DASHBOARD_DEFAULTS.retentionHours
+  return Math.min(RETENTION_HOURS_MAX, Math.max(RETENTION_HOURS_MIN, Math.round(hours)))
 }
 
 /**
@@ -314,6 +373,22 @@ function readEngineKeys(raw: unknown): DashboardDocument['engines'] {
   }
 
   return endpoints.length > 0 ? { endpoints } : undefined
+}
+
+/**
+ * Reads the `logging` section tolerantly: a bad or missing flag is `false`, a
+ * bad retention is the default. Absent means "never configured", which is
+ * upstream's behaviour — no local logging, no new files.
+ */
+function readLogging(raw: unknown): DashboardDocument['logging'] {
+  if (!isRecord(raw)) return undefined
+  return {
+    events_file: raw.events_file === true,
+    metrics_store: raw.metrics_store === true,
+    retention_hours: clampRetentionHours(
+      typeof raw.retention_hours === 'number' ? raw.retention_hours : DASHBOARD_DEFAULTS.retentionHours,
+    ),
+  }
 }
 
 /** What the panel's header reads: the operator's title, or the type's default. */

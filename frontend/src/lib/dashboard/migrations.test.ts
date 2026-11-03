@@ -170,6 +170,41 @@ const MIGRATION_FIXTURES: MigrationFixture[] = [
       })
     },
   },
+  {
+    name: 'a v4 document, from before the local sinks existed',
+    // As the v4 build wrote it: no `logging` section, because nothing could
+    // store anything locally. The migration must not invent one — a document
+    // that arrives with a section the operator never asked for would turn on
+    // disk writes for someone who upgraded and walked away.
+    stored: {
+      version: 4,
+      pages: [
+        {
+          id: 'overview',
+          name: 'Overview',
+          panels: [
+            {
+              id: 'hist',
+              type: 'gpu-utilization',
+              geometry: { x: 0, y: 0, w: 3, h: 3 },
+              binding: { kind: 'follow' },
+              window: '5m',
+            },
+          ],
+        },
+      ],
+      engines: { endpoints: [{ endpoint: 'http://127.0.0.1:8000', api_key: '…9f3a' }] },
+    },
+    from: 4,
+    expect: (document) => {
+      expect(document.version).toBe(DASHBOARD_SCHEMA_VERSION)
+      expect(document.logging).toBeUndefined()
+      expect(document.engines).toEqual({
+        endpoints: [{ endpoint: 'http://127.0.0.1:8000', api_key: '…9f3a' }],
+      })
+      expect(document.pages[0].panels[0].type).toBe('gpu-utilization')
+    },
+  },
 ]
 
 /** A stand-in migration, so the runner's chaining is covered before there is a real one. */

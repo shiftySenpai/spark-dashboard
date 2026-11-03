@@ -60,6 +60,13 @@ mod tests {
             export_status: std::sync::Arc::new(tokio::sync::Mutex::new(
                 crate::hec::ExportStatus::disabled(),
             )),
+            sinks_config: std::sync::Arc::new(tokio::sync::RwLock::new(
+                crate::sinks::SinksConfig::default(),
+            )),
+            sink_paths: crate::sinks::SinkPaths::in_state_dir(dir.path()),
+            local_status: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::sinks::LocalStatus::default(),
+            )),
             hostname: "test-host".into(),
         });
 

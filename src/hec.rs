@@ -733,7 +733,7 @@ pub fn build_engine_model_event(
 /// only becomes trustworthy once the engine's own answer arrives (or stops
 /// being a fallback) is a new state worth its own event. One event per
 /// distinct signature per endpoint.
-fn model_signature(engine: &EngineSnapshot) -> String {
+pub(crate) fn model_signature(engine: &EngineSnapshot) -> String {
     let Some(model) = &engine.model else {
         return String::new();
     };

@@ -7,6 +7,7 @@ mod engines;
 mod hec;
 mod metrics;
 mod server;
+mod sinks;
 mod ws;
 
 #[cfg(target_os = "linux")]
@@ -139,6 +140,42 @@ struct RunArgs {
         default_missing_value = "true"
     )]
     hec_insecure: bool,
+
+    /// Ceiling on the local metric store (ADR 0007), in bytes. Whichever of
+    /// this and the retention age (which the operator sets in the browser)
+    /// bites first prunes the store.
+    ///
+    /// Byte caps are flags and environment only, never browser-editable: the
+    /// dashboard's write endpoint is unauthenticated, so a cap a caller can set
+    /// is not a cap.
+    #[arg(
+        long,
+        value_name = "BYTES",
+        env = "SPARK_DASHBOARD_STORE_MAX_BYTES",
+        default_value_t = sinks::DEFAULT_STORE_MAX_BYTES
+    )]
+    store_max_bytes: u64,
+
+    /// Stop writing the local store when the volume holding the state directory
+    /// drops below this many bytes free. Filling the disk while exporting
+    /// telemetry is a worse failure than not exporting it.
+    #[arg(
+        long,
+        value_name = "BYTES",
+        env = "SPARK_DASHBOARD_STORE_MIN_FREE_BYTES",
+        default_value_t = sinks::DEFAULT_STORE_MIN_FREE_BYTES
+    )]
+    store_min_free_bytes: u64,
+
+    /// Size in megabytes at which the local event file rotates. The rotated
+    /// generations are gzipped and the oldest five are kept.
+    #[arg(
+        long,
+        value_name = "MB",
+        env = "SPARK_DASHBOARD_EVENTS_FILE_MAX_MB",
+        default_value_t = sinks::DEFAULT_EVENTS_MAX_BYTES / 1_048_576
+    )]
+    events_file_max_mb: u64,
 
     /// Optional NVML GPU index to monitor. By default, all available NVIDIA GPUs
     /// are monitored; set this to keep the dashboard focused on one device.
@@ -413,6 +450,49 @@ async fn run_server_inner(args: RunArgs) -> Result<(), Box<dyn std::error::Error
         ));
     }
 
+    // Local sinks (ADR 0007): one more subscriber to the same broadcast, writing
+    // a JSONL event file and a 24-hour SQLite store. Both are off until the
+    // operator turns one on in the Settings dialog, which is why nothing here is
+    // opened eagerly: an unenabled store has no database file, no WAL sidecars,
+    // and no write per second on the state volume.
+    let sink_paths = sinks::SinkPaths::in_state_dir(std::path::Path::new(&args.state_dir));
+    let sinks_config: sinks::SharedSinksConfig = Arc::new(RwLock::new(
+        sinks::load_sinks_config(&sink_paths.config).await,
+    ));
+    let sink_limits = sinks::Limits {
+        store_max_bytes: args.store_max_bytes,
+        store_min_free_bytes: args.store_min_free_bytes,
+        events_max_bytes: args.events_file_max_mb.saturating_mul(1_048_576).max(1),
+        ..Default::default()
+    };
+    let local_status: sinks::SharedLocalStatus =
+        Arc::new(std::sync::Mutex::new(sinks::LocalStatus::default()));
+    {
+        let enabled = sinks_config.read().await;
+        if enabled.any_enabled() {
+            tracing::info!(
+                "Local sinks enabled from {} (events_file={}, metrics_store={}, retention {} h)",
+                sink_paths.config.display(),
+                enabled.events_file,
+                enabled.metrics_store,
+                enabled.retention_hours
+            );
+        }
+    }
+    let sinks_rx = tx.subscribe();
+    {
+        let (config, paths, limits, status) = (
+            sinks_config.clone(),
+            sink_paths.clone(),
+            sink_limits.clone(),
+            local_status.clone(),
+        );
+        let host = hostname.clone();
+        tokio::spawn(sinks::run_sinks(
+            sinks_rx, config, paths, limits, status, host,
+        ));
+    }
+
     let app = server::create_router(server::AppState {
         metrics_tx: tx,
         config,
@@ -422,6 +502,9 @@ async fn run_server_inner(args: RunArgs) -> Result<(), Box<dyn std::error::Error
         hec_path,
         hec_insecure: args.hec_insecure,
         export_status,
+        sinks_config,
+        sink_paths,
+        local_status,
         hostname,
     });
 

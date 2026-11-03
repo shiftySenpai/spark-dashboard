@@ -47,6 +47,9 @@ pub async fn metrics_collector(
     let mut networks = sysinfo::Networks::new_with_refreshed_list();
     let mut disks = sysinfo::Disks::new_with_refreshed_list();
     let mut disk_io = disk::DiskIoSampler::new();
+    // Throttle reasons NVML asserted on the previous tick, for edge-triggering
+    // the repeating events (`gpu::dedup_repeating`).
+    let mut active_gpu_events: Vec<(Option<u32>, String, String)> = Vec::new();
 
     // Initialize NVML (gracefully handle absence)
     let nvml = nvml_wrapper::Nvml::init().ok();
@@ -138,6 +141,7 @@ pub async fn metrics_collector(
             simulated_base_index,
             timestamp_ms,
         ));
+        gpu_events = gpu::dedup_repeating(gpu_events, &mut active_gpu_events);
 
         let memory_metrics = memory::collect_memory_metrics(primary_device);
         if !memory_logged {
@@ -199,6 +203,8 @@ pub async fn metrics_collector(
     let mut networks = sysinfo::Networks::new_with_refreshed_list();
     let mut disks = sysinfo::Disks::new_with_refreshed_list();
     let mut disk_io = disk::DiskIoSampler::new();
+    // See the Linux collector: repeating throttle events are edge-triggered.
+    let mut active_gpu_events: Vec<(Option<u32>, String, String)> = Vec::new();
 
     tracing::warn!("Running on non-Linux platform -- GPU metrics will be stubs");
 
@@ -229,6 +235,7 @@ pub async fn metrics_collector(
             1,
             timestamp_ms,
         ));
+        gpu_events = gpu::dedup_repeating(gpu_events, &mut active_gpu_events);
 
         let gpu = gpu::collect_gpu_metrics();
         let mut gpus = vec![gpu.clone()];

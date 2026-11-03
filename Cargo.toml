@@ -41,6 +41,16 @@ reqwest = { version = "0.13", features = ["json"] }
 async-trait = "0.1"
 prometheus-parse = "0.2"
 futures-util = "0.3"
+# Local sinks (ADR 0007). `bundled` compiles the SQLite amalgamation, which is
+# the first C toolchain requirement in this tree: Rust on Linux already needs
+# `cc` as its linker driver, and the Docker builder (rust:*-slim) and CI
+# (ubuntu-latest) both carry gcc. Deliberately not behind a cargo feature — a
+# gate would mean cfg plumbing plus a permanent --no-default-features build to
+# keep it from rotting, to protect a case that barely exists.
+rusqlite = { version = "0.41.1", features = ["bundled"] }
+# gzip for rotated event files. Default backend is the pure-Rust miniz_oxide, so
+# this adds no second C dependency.
+flate2 = "1.1.10"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nvml-wrapper = "0.12"

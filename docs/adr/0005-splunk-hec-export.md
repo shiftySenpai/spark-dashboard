@@ -49,7 +49,8 @@ separate retry timer. Per-POST timeout 5s. No gzip (payloads are a few KB).
 
 **Splunk Metrics data model, multi-metric events** (requires Splunk ≥ 8.0 —
 below that, the feature is unsupported, see Consequences). One event per
-snapshot:
+reporting engine, the host metrics repeated in each (amended 2026-11-22;
+see the identity bullet below):
 
 ```json
 {
@@ -62,16 +63,19 @@ snapshot:
   "fields": {
     "metric_name:gpu0.utilization_pct": 87.0,
     "metric_name:gpu0.power_watts": 142.5,
-    "metric_name:gpu1.utilization_pct": 12.0,
     "metric_name:cpu.utilization_pct": 12.3,
-    "metric_name:engine.vllm.req_running": 4.0
+    "inference_engine": "vllm",
+    "model": "org/llama-3-8b-instruct",
+    "metric_name:req_running": 4.0,
+    "metric_name:tokens_per_sec": 120.0
   }
 }
 ```
 
 (The values live under `fields`, with `event` the literal string `"metric"` —
-the marker is what makes a metrics index index them. `build_metric_event` owns
-this shape.)
+the marker is what makes a metrics index index them. `build_metric_events`
+owns this shape: one event per reporting engine, plus a host-only fallback
+event when no engine reports metrics.)
 
 - `time` (`_time`) comes from the **host clock** (the snapshot's
   `timestamp_ms`), never HEC receive time — delayed flushes must not land at
@@ -83,13 +87,22 @@ this shape.)
   configurable.
 - `index`: user-configurable in the settings menu, default `metrics`. The real
   gate is the HEC token's `indexes` allowlist.
-- **Identity lives in the metric name, not in an event-level `instance`
-  field**: per-GPU metrics are prefixed `gpu0.` / `gpu1.`, engine metrics
-  `engine.<engineKey>`. A single multi-metric event cannot carry different
-  `instance` values per metric — event-level dimension fields apply to every
-  metric in the event — so the identity goes into the name. Host-level
-  metrics (memory/disk/network) carry no identity prefix. Both encodings
-  stay queryable in the Metrics data model (`metric_name="gpu0.utilization_pct"`).
+- **Per-GPU identity lives in the metric name; per-engine identity lives in
+  fields**: per-GPU metrics are prefixed `gpu0.` / `gpu1.` because one event
+  holds every card and there is no dimension to point at one. Engine metrics
+  are bare names (`metric_name:tokens_per_sec`) with the engine named in the
+  `inference_engine` (the type) and `model` (the served model name — the
+  launch alias when the operator set one) fields on the event, which a
+  metrics index indexes as searchable dimensions: `mstats
+  avg(tokens_per_sec) WHERE index=ai-perf AND inference_engine=vllm AND
+  model="org/llama-3-8b"`. One event per engine — not one per snapshot —
+  is what makes a per-engine dimension field well-defined; the old
+  single-event, `engine.<type>.`-prefixed encoding could not distinguish two
+  engines of the same type (their fields overwrote each other). The host
+  metrics repeat in every engine event: `avg()` over the copies is the same
+  average, and a `sum()` of a host metric is a query mistake, not a data
+  defect. Both stay queryable in the Metrics data model
+  (`metric_name="gpu0.utilization_pct"`, `inference_engine=vllm`).
 - **gpu_events** (XID faults, power/thermal) are **not** metrics: they go as
   JSON events to a separate conventional index (`events_index` config field,
   default `main` — a metrics-type index cannot mix events and metrics).
@@ -116,16 +129,20 @@ choice decides **which index they go to** (`HecTarget::sample_index()`):
 
 - `metrics` (the default, and the fallback for a config written before the
   toggle existed): the multi-metric format above into `index`.
-- `events`: **one plain JSON event per sample** into `events_index`, the values
-  being the event itself, with flat dot-free field names —
-  `gpu0_utilization_pct`, `engine_vllm_req_running`. Searched with
-  `sourcetype=spark_dashboard | stats avg(gpu0_utilization_pct) by host`.
+- `events`: **one plain JSON event per engine** into `events_index` (amended
+  2026-11-22, was "per sample"), the values being the event itself, with flat
+  dot-free field names — `gpu0_utilization_pct`, `tokens_per_sec` — and the
+  identity fields `inference_engine` / `model` in the event. Searched with
+  `sourcetype=spark_dashboard inference_engine=vllm | stats avg(tokens_per_sec)
+  by model`.
 
 Decisions inside this:
 
-- **One event per sample in both modes.** The "one event per metric" option
-  rejected below is rejected for *this* mode too, for the same reason: event
-  count ×40 for the same information.
+- **One event per engine in both modes** (amended 2026-11-22, was "one event
+  per sample"): the engine identity fields need a per-engine scope, and two
+  same-type engines must not share an event. The "one event per metric"
+  option rejected below is rejected for *this* mode too, for the same
+  reason: event count ×40 for the same information.
 - **Flat underscore names**, not a copy of the metric names. `gpu0.utilization_pct`
   would keep one vocabulary across both modes, but a dotted field name must be
   quoted in SPL — the exact friction the mode exists to remove. The mapping is
@@ -326,10 +343,13 @@ Rust (`#[cfg(test)]`):
 - Idle gate: window logic, fail-open on missing engine metrics, resume
   immediacy, gpu_events never gated.
 - Token masking: GET redacts, PUT-empty keeps, token absent from error paths.
-- Serialization mapping: snapshot → `metric_name:*` fields with identity
-  prefixes (`gpu0.`, `engine.<key>`), `_time` from host clock; and the events
-  mode of the same snapshot — flat underscore names, no `event: "metric"`, no
-  `fields` key — plus the name-flattening function itself.
+- Serialization mapping: snapshot → per-engine events, each with
+  `inference_engine`/`model` fields + bare `metric_name:*` engine metrics + the
+  repeated host fields (`gpu0.` device prefix, `_time` from host clock); the
+  host-only fallback when no engine reports metrics; two same-type engines →
+  two events; and the events mode of the same snapshot — flat underscore
+  names, no `event: "metric"`, no `fields` key — plus the name-flattening
+  function itself.
 - Mode routing: `sample_index()` per mode; a config with no `metrics_mode` key
   (the upgrade path) loads as metric events; an end-to-end exporter test asserts
   an events-mode target posts plain events to the events index in one POST.

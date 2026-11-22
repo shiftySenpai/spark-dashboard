@@ -7,15 +7,15 @@
 //! samples(series_id, ts, value)       -- one row per sample, 1 s cadence
 //! ```
 //!
-//! `metric` is the same name the HEC wire carries with its `metric_name:` prefix
-//! and engine type removed (`gpu.utilization_pct`, `engine.tokens_per_sec`), and
-//! `scope` says *which* device reported it: empty for a host figure, `gpu0` for
-//! one card, the endpoint URL for one engine. The pair exists because the wire
-//! identifies an engine by its **type**, which two engines of the same type
-//! share — storing the wire key alone would make two vLLM servers overwrite each
-//! other's samples at the same timestamp. The names themselves are never
-//! restated here: [`series_for_snapshot`] reads them out of
-//! [`crate::hec::build_metric_event`], so there is one list of exported fields
+//! `metric` is the name the HEC wire carries with its `metric_name:` prefix
+//! removed (`gpu.utilization_pct`, `tokens_per_sec`); engine series keep a
+//! store-local `engine.` prefix the wire does not use (`engine.tokens_per_sec`),
+//! and `scope` says *which* device reported it: empty for a host figure, `gpu0`
+//! for one card, the endpoint URL for one engine — the wire event carries the
+//! engine's `inference_engine`/`model` fields but no endpoint, and two engines can
+//! serve the same model, so the endpoint stays the store's own key. The names
+//! themselves are never restated here: [`series_for_snapshot`] reads them out of
+//! [`crate::hec::build_metric_events`], so there is one list of exported fields
 //! in this crate and a store that cannot drift from it.
 //!
 //! Samples are stored raw at the collector's cadence and bucketed **at read
@@ -24,11 +24,12 @@
 //! property of data already written — an operator-visible knob that would leave
 //! every chart mixing two resolutions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::Limits;
 use crate::hec::{self, MetricMode};
@@ -112,7 +113,17 @@ pub fn series_for_snapshot(snapshot: &MetricsSnapshot) -> Vec<Sample> {
         engines: Vec::new(),
         ..snapshot.clone()
     };
-    for (metric, value) in wire_fields(&host_only) {
+    // No engines: exactly the host event, whose metric names are the
+    // host-level part of the wire's single exported field list.
+    let host_event = hec::build_metric_events(&host_only, "", "", MetricMode::Metrics)
+        .into_iter()
+        .next()
+        .expect("a host-only snapshot yields the host event");
+    let host_names: HashSet<String> = event_fields(&host_event)
+        .iter()
+        .map(|(metric, _)| metric.clone())
+        .collect();
+    for (metric, value) in event_fields(&host_event) {
         if metric.starts_with("disk.") || metric.starts_with("network.") {
             continue;
         }
@@ -125,22 +136,32 @@ pub fn series_for_snapshot(snapshot: &MetricsSnapshot) -> Vec<Sample> {
     }
 
     for engine in &snapshot.engines {
-        // One engine at a time so the endpoint — which the wire does not carry —
-        // can become the scope. The field names still come from the exporter.
+        // One engine at a time so the endpoint — which the wire event does not
+        // carry {EMD} can become the scope. The field names still come from the
+        // exporter.
         let one_engine = MetricsSnapshot {
             engines: vec![engine.clone()],
             ..snapshot.clone()
         };
-        for (metric, value) in wire_fields(&one_engine) {
-            // The flattening carries the host figures on every snapshot, and
-            // they belong to the host, not to whichever endpoint was iterated:
-            // without this filter `cpu.utilization_pct` grows a series per
-            // engine and the panel's picker fills with duplicates.
-            if !metric.starts_with("engine.") {
+        let Some(event) = hec::build_metric_events(&one_engine, "", "", MetricMode::Metrics)
+            .into_iter()
+            .find(|event| event["fields"]["inference_engine"].is_string())
+        else {
+            continue; // the engine reports no metrics
+        };
+        for (metric, value) in event_fields(&event) {
+            // The host figures repeat in every engine event, and they belong
+            // to the host, not to whichever endpoint was iterated: without
+            // this filter `cpu.utilization_pct` grows a series per engine
+            // and the panel's picker fills with duplicates.
+            if host_names.contains(&metric) {
                 continue;
             }
             out.push(Sample {
-                metric: engine_metric(&metric),
+                // The wire carries the engine in the `inference_engine`
+                // field; the store keeps its own `engine.` prefix so
+                // existing series vocabulary does not fragment.
+                metric: format!("engine.{metric}"),
                 scope: engine.endpoint.clone(),
                 value,
             });
@@ -150,9 +171,10 @@ pub fn series_for_snapshot(snapshot: &MetricsSnapshot) -> Vec<Sample> {
     out
 }
 
-/// The wire's `metric_name:*` fields of a snapshot, unprefixed.
-fn wire_fields(snapshot: &MetricsSnapshot) -> Vec<(String, f64)> {
-    let event = hec::build_metric_event(snapshot, "", "", MetricMode::Metrics);
+/// The wire's `metric_name:*` fields of one event, unprefixed. The engine
+/// identity fields (`inference_engine`, `model`) are plain strings and drop
+/// out of the `metric_name:` filter.
+fn event_fields(event: &Value) -> Vec<(String, f64)> {
     let Some(fields) = event.get("fields").and_then(|f| f.as_object()) else {
         return Vec::new();
     };
@@ -178,20 +200,6 @@ fn split_gpu_scope(metric: &str) -> (String, String) {
         (format!("gpu.{rest}"), device.to_string())
     } else {
         (metric.to_string(), String::new())
-    }
-}
-
-/// `engine.vllm.tokens_per_sec` → `engine.tokens_per_sec`. The type is what two
-/// engines of the same kind share, and the scope now says which engine it was;
-/// keeping the type in the name would split one metric into a family per engine
-/// type and make the panel's picker a wall of near-duplicates.
-fn engine_metric(metric: &str) -> String {
-    let Some(rest) = metric.strip_prefix("engine.") else {
-        return metric.to_string();
-    };
-    match rest.find('.') {
-        Some(at) => format!("engine.{}", &rest[at + 1..]),
-        None => metric.to_string(),
     }
 }
 

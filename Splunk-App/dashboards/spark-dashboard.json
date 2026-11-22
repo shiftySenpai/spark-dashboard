@@ -1410,7 +1410,7 @@
     "ds_base_engine": {
       "name": "Base: engine metrics (10m, 10s buckets)",
       "options": {
-        "query": "| mstats, avg(engine.vllm.prompt_tokens_per_sec) AS prompt_live, avg(engine.vllm.avg_prompt_tokens_per_sec) AS prompt_avg, avg(engine.vllm.per_request_prompt_tps) AS prompt_perreq, avg(engine.vllm.total_prompt_tokens) AS prompt_total, avg(engine.vllm.tokens_per_sec) AS decode_live, avg(engine.vllm.avg_tokens_per_sec) AS decode_avg, avg(engine.vllm.per_request_tps) AS decode_perreq, avg(engine.vllm.total_generation_tokens) AS decode_total, avg(engine.vllm.ttft_ms) AS ttft, avg(engine.vllm.e2e_latency_ms) AS e2e_ms, avg(engine.vllm.queue_time_ms) AS queue, avg(engine.vllm.tpot_ms) AS tpot, avg(engine.vllm.avg_batch_size) AS batch, avg(engine.vllm.req_running) AS active, avg(engine.vllm.req_waiting) AS queued, avg(engine.vllm.total_requests) AS total, avg(engine.vllm.swapped_requests) AS swapped, avg(engine.vllm.preemptions_total) AS preempt, avg(engine.vllm.kv_cache_percent) AS kv, avg(engine.vllm.prefix_cache_hit_rate) AS prefix_hit, avg(engine.vllm.prefix_cache_queries_total) AS prefix_q, avg(engine.vllm.spec_decode_acceptance_rate) AS tar, avg(engine.vllm.spec_decode_accepted_tokens_total) AS accepted, avg(engine.vllm.spec_decode_draft_tokens_total) AS draft, span=10s where index=ai-perf earliest=-10m | eval ref_time=now()",
+        "query": "| mstats, avg(prompt_tokens_per_sec) AS prompt_live, avg(avg_prompt_tokens_per_sec) AS prompt_avg, avg(per_request_prompt_tps) AS prompt_perreq, avg(total_prompt_tokens) AS prompt_total, avg(tokens_per_sec) AS decode_live, avg(avg_tokens_per_sec) AS decode_avg, avg(per_request_tps) AS decode_perreq, avg(total_generation_tokens) AS decode_total, avg(ttft_ms) AS ttft, avg(e2e_latency_ms) AS e2e_ms, avg(queue_time_ms) AS queue, avg(tpot_ms) AS tpot, avg(avg_batch_size) AS batch, avg(req_running) AS active, avg(req_waiting) AS queued, avg(total_requests) AS total, avg(swapped_requests) AS swapped, avg(preemptions_total) AS preempt, avg(kv_cache_percent) AS kv, avg(prefix_cache_hit_rate) AS prefix_hit, avg(prefix_cache_queries_total) AS prefix_q, avg(spec_decode_acceptance_rate) AS tar, avg(spec_decode_accepted_tokens_total) AS accepted, avg(spec_decode_draft_tokens_total) AS draft, span=10s where index=ai-perf AND inference_engine=vllm earliest=-10m | eval ref_time=now()",
         "queryParameters": {},
         "refresh": "5s"
       },
@@ -1540,7 +1540,7 @@
     "ds_eRZ5qtxj": {
       "name": "Lifetime Token Generation",
       "options": {
-        "query": "| mstats sum(_value) as max_token WHERE index=ai-perf AND metric_name=engine.vllm.total_generation_tokens\n| eval lifetime_token_gen = round(max_token,0)\n| table lifetime_token_gen",
+        "query": "| mstats sum(_value) as max_token WHERE index=ai-perf AND metric_name=total_generation_tokens AND inference_engine=vllm\n| eval lifetime_token_gen = round(max_token,0)\n| table lifetime_token_gen",
         "queryParameters": {
           "earliest": "0",
           "latest": ""
@@ -1570,7 +1570,7 @@
     "ds_sv_feed": {
       "name": "vLLM feed status",
       "options": {
-        "query": "| mstats count(engine.vllm.tokens_per_sec) AS c where index=ai-perf earliest=-3m | eval status=if(c>0,\"live\",\"down\")",
+        "query": "| mstats count(tokens_per_sec) AS c where index=ai-perf AND inference_engine=vllm earliest=-3m | eval status=if(c>0,\"live\",\"down\")",
         "queryParameters": {},
         "refresh": "5s"
       },

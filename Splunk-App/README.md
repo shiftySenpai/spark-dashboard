@@ -96,8 +96,8 @@ Metrics used (all `avg()` over a rolling window):
 |---|---|
 | GPU `i` | `gpu{i}.utilization_pct`, `gpu{i}.temperature_celsius`, `gpu{i}.power_watts`, `gpu{i}.memory_used_bytes`, `gpu{i}.memory_total_bytes` |
 | System | `cpu.utilization_pct`, `memory.used_bytes`, `memory.available_bytes`, `disk.read_bytes_per_sec`, `disk.write_bytes_per_sec`, `network.rx_bytes_per_sec`, `network.tx_bytes_per_sec` |
-| Engine (vLLM) | `engine.vllm.{prompt_tokens_per_sec, avg_prompt_tokens_per_sec, per_request_prompt_tps, total_prompt_tokens, tokens_per_sec, avg_tokens_per_sec, per_request_tps, total_generation_tokens, ttft_ms, e2e_latency_ms, queue_time_ms, tpot_ms, avg_batch_size, req_running, req_waiting, total_requests, swapped_requests, preemptions_total, kv_cache_percent, prefix_cache_hit_rate, prefix_cache_queries_total, spec_decode_acceptance_rate, spec_decode_accepted_tokens_total, spec_decode_draft_tokens_total}` |
-| Liveness | `count(engine.vllm.tokens_per_sec)` (feed pill, 3 m); HEC pill = `avg(spark_dashboard.connectivity.test)` (5 m) — shows **"unconfigured"** while no recent value exists; that metric is only emitted on the manual "Test" click in the web UI, so a rolling "live" is impossible with it |
+| Engine (vLLM) | `inference_engine=vllm` events, bare names: `{prompt_tokens_per_sec, avg_prompt_tokens_per_sec, per_request_prompt_tps, total_prompt_tokens, tokens_per_sec, avg_tokens_per_sec, per_request_tps, total_generation_tokens, ttft_ms, e2e_latency_ms, queue_time_ms, tpot_ms, avg_batch_size, req_running, req_waiting, total_requests, swapped_requests, preemptions_total, kv_cache_percent, prefix_cache_hit_rate, prefix_cache_queries_total, spec_decode_acceptance_rate, spec_decode_accepted_tokens_total, spec_decode_draft_tokens_total}`, plus the `model` field (the served model; the launch alias when the operator set one) |
+| Liveness | `count(tokens_per_sec)` on `inference_engine=vllm` (feed pill, 3 m); HEC pill = `avg(spark_dashboard.connectivity.test)` (5 m) — shows **"unconfigured"** while no recent value exists; that metric is only emitted on the manual "Test" click in the web UI, so a rolling "live" is impossible with it |
 
 ## Install
 
@@ -133,8 +133,8 @@ app's **default** context (`default/data/ui/views/`).
 - 83 visualizations: 34 single-value, 3 radial gauges, 14 line charts,
   16 markdown labels, 15 rectangles, 1 table.
 - **21 data sources in the base+chain layout** (perf-tuned 2026-08-22, see
-  `perf/REPORT.md`): 2 `ds.search` bases — `ds_base_engine` (24 engine.vllm
-  columns) and `ds_base_hw` (12 hardware columns), each
+  `perf/REPORT.md`): 2 `ds.search` bases — `ds_base_engine` (24 bare engine
+  columns, `inference_engine=vllm` in the WHERE) and `ds_base_hw` (12 hardware columns), each
   `mstats ... span=10s where index=ai-perf earliest=-10m`, `refresh: 5s` — plus
   **16 `ds.chain` sources** (`options.extend` → a base; 14 chart chains
   `| fields _time, <cols>` + the chart's original eval/fields tail, 2 single-value
@@ -153,7 +153,7 @@ app's **default** context (`default/data/ui/views/`).
 
 ```spl
 # BASE search (ds.search, refresh 5s) — one wide mstats per domain
-| mstats avg(engine.vllm.prompt_tokens_per_sec) AS prompt_live, avg(engine.vllm.tokens_per_sec) AS decode_live, ... span=10s where index=ai-perf earliest=-10m
+| mstats avg(prompt_tokens_per_sec) AS prompt_live, avg(tokens_per_sec) AS decode_live, ... span=10s where index=ai-perf AND inference_engine=vllm earliest=-10m
 
 # CHAIN (ds.chain, options.extend = the base; NO refresh of its own)
 | fields _time, prompt_live, prompt_avg, prompt_perreq

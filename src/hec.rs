@@ -1,8 +1,8 @@
 //! Splunk HEC metrics exporter.
 //!
 //! Subscribes to the same metrics broadcast channel as the local WebSocket UI
-//! and POSTs each active snapshot to a HEC endpoint as one event per snapshot
-//! in a JSON array (plus any queued backlog and buffered GPU events). Design
+//! and POSTs each active snapshot to a HEC endpoint as one event per
+//! reporting engine (plus any queued backlog and buffered GPU events). Design
 //! decisions live in `docs/adr/0001-splunk-hec-export.md`; the load-bearing
 //! ones:
 //!
@@ -37,7 +37,7 @@
 //!   the network is up; the configuration problem is surfaced through the
 //!   status instead of masquerading as an outage.
 
-use crate::engines::{EngineSnapshot, EngineType};
+use crate::engines::{EngineMetrics, EngineSnapshot, EngineType};
 use crate::metrics::{gpu::GpuEvent, MetricsSnapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -392,15 +392,63 @@ fn event_field_name(metric_key: &str) -> String {
         .replace('.', "_")
 }
 
-/// The one HEC event for a snapshot, in the target's [`MetricMode`]. Identity
-/// is carried in the name (`gpu0.` / `gpu0_` / `engine.vllm.`) because a single
-/// multi-metric event cannot carry per-metric `instance` values.
-pub fn build_metric_event(
+/// The HEC metric events for one snapshot, in the target's [`MetricMode`]:
+/// one event per reporting engine, the host metrics repeated in each.
+///
+/// Engine identity is a field, not a name prefix: each engine event carries
+/// `inference_engine` (the engine type) and `model` (the served model name —
+/// the launch alias when the operator set one), so a Splunk search can cut
+/// performance by model or by engine without parsing field names, and two
+/// engines of the same type no longer overwrite each other's fields.
+/// `avg()` over the host metrics repeated in every event is the same average
+/// a single event would give. When no engine reports metrics, a single
+/// host-only event keeps the fail-open export — a broken `/metrics` scrape
+/// must never stop the host figures arriving.
+pub fn build_metric_events(
     snapshot: &MetricsSnapshot,
     host: &str,
     index: &str,
     mode: MetricMode,
-) -> Value {
+) -> Vec<Value> {
+    let host_fields = host_fields(snapshot);
+    let mut events = Vec::with_capacity(snapshot.engines.len() + 1);
+    for engine in &snapshot.engines {
+        let Some(metrics) = &engine.metrics else {
+            continue;
+        };
+        let mut fields = host_fields.clone();
+        fields.insert(
+            "inference_engine".to_string(),
+            Value::String(engine_type_name(&engine.engine_type)),
+        );
+        if let Some(model) = &engine.model {
+            fields.insert("model".to_string(), Value::String(model.name.clone()));
+        }
+        push_engine_metrics(&mut fields, metrics);
+        events.push(metric_event(
+            snapshot.timestamp_ms,
+            host,
+            index,
+            mode,
+            fields,
+        ));
+    }
+    if events.is_empty() {
+        events.push(metric_event(
+            snapshot.timestamp_ms,
+            host,
+            index,
+            mode,
+            host_fields,
+        ));
+    }
+    events
+}
+
+/// The host-level metric fields: per-GPU, cpu, memory, disk, network. The
+/// GPU family carries its device in the name (`gpu0.`) because one event
+/// holds every card and there is no per-metric dimension to point at one.
+fn host_fields(snapshot: &MetricsSnapshot) -> Map<String, Value> {
     let mut fields: Map<String, Value> = Map::new();
 
     for gpu in &snapshot.gpus {
@@ -454,173 +502,183 @@ pub fn build_metric_event(
         Value::from(snapshot.network.tx_bytes_per_sec as f64),
     );
 
-    for engine in &snapshot.engines {
-        let Some(metrics) = &engine.metrics else {
-            continue;
-        };
-        let prefix = engine_type_key(&engine.engine_type);
-        push_opt(
-            &mut fields,
-            &format!("{prefix}req_running"),
-            metrics.active_requests.map(|v| v as f64),
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}req_waiting"),
-            metrics.queued_requests.map(|v| v as f64),
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}tokens_per_sec"),
-            metrics.tokens_per_sec,
-        );
-        push_opt(&mut fields, &format!("{prefix}ttft_ms"), metrics.ttft_ms);
-        push_opt(
-            &mut fields,
-            &format!("{prefix}e2e_latency_ms"),
-            metrics.e2e_latency_ms,
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}inter_token_latency_ms"),
-            metrics.inter_token_latency_ms,
-        );
-        // Requests card: cumulative and scheduling counters.
-        push_opt(
-            &mut fields,
-            &format!("{prefix}total_requests"),
-            metrics.total_requests.map(|v| v as f64),
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}swapped_requests"),
-            metrics.swapped_requests.map(|v| v as f64),
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}preemptions_total"),
-            metrics.preemptions_total.map(|v| v as f64),
-        );
-        // Cache & Speculative Decoding card.
-        push_opt(
-            &mut fields,
-            &format!("{prefix}kv_cache_percent"),
-            metrics.kv_cache_percent,
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}prefix_cache_hit_rate"),
-            metrics.prefix_cache_hit_rate,
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}prefix_cache_queries_total"),
-            metrics.prefix_cache_queries_total.map(|v| v as f64),
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}spec_decode_acceptance_rate"),
-            metrics.spec_decode_acceptance_rate,
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}spec_decode_acceptance_rate_live"),
-            metrics.spec_decode_acceptance_rate_live,
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}spec_decode_mean_acceptance_length"),
-            metrics.spec_decode_mean_acceptance_length,
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}spec_decode_accepted_tokens_total"),
-            metrics.spec_decode_accepted_tokens_total.map(|v| v as f64),
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}spec_decode_draft_tokens_total"),
-            metrics.spec_decode_draft_tokens_total.map(|v| v as f64),
-        );
-        // Throughput cards: prefill (prompt) and decode (generation) live
-        // rates, running averages, per-request averages, and cumulative totals
-        // ("Processed" / "Generated" on the cards). The totals are raw
-        // engine-lifetime counters: they reset only when the engine restarts.
-        push_opt(
-            &mut fields,
-            &format!("{prefix}prompt_tokens_per_sec"),
-            metrics.prompt_tokens_per_sec,
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}avg_prompt_tokens_per_sec"),
-            metrics.avg_prompt_tokens_per_sec,
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}per_request_prompt_tps"),
-            metrics.per_request_prompt_tps,
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}total_prompt_tokens"),
-            metrics.total_prompt_tokens.map(|v| v as f64),
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}avg_tokens_per_sec"),
-            metrics.avg_tokens_per_sec,
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}per_request_tps"),
-            metrics.per_request_tps,
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}total_generation_tokens"),
-            metrics.total_generation_tokens.map(|v| v as f64),
-        );
-        // Latency card fields not covered by the original six, plus the
-        // SLO goodput card. Percentile and raw histogram fields stay UI-only
-        // (the frontend recomputes goodput/latency mode from them).
-        push_opt(
-            &mut fields,
-            &format!("{prefix}queue_time_ms"),
-            metrics.queue_time_ms,
-        );
-        push_opt(&mut fields, &format!("{prefix}tpot_ms"), metrics.tpot_ms);
-        push_opt(
-            &mut fields,
-            &format!("{prefix}avg_batch_size"),
-            metrics.avg_batch_size,
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}ttft_goodput_pct"),
-            metrics.ttft_goodput_pct,
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}itl_goodput_pct"),
-            metrics.itl_goodput_pct,
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}tpot_goodput_pct"),
-            metrics.tpot_goodput_pct,
-        );
-        push_opt(
-            &mut fields,
-            &format!("{prefix}e2e_goodput_pct"),
-            metrics.e2e_goodput_pct,
-        );
-    }
+    fields
+}
 
+/// The engine metric fields, keyed by bare name: the engine's identity is the
+/// `inference_engine`/`model` fields on the same event, not a name prefix.
+fn push_engine_metrics(fields: &mut Map<String, Value>, metrics: &EngineMetrics) {
+    let prefix = "metric_name:";
+    push_opt(
+        fields,
+        &format!("{prefix}req_running"),
+        metrics.active_requests.map(|v| v as f64),
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}req_waiting"),
+        metrics.queued_requests.map(|v| v as f64),
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}tokens_per_sec"),
+        metrics.tokens_per_sec,
+    );
+    push_opt(fields, &format!("{prefix}ttft_ms"), metrics.ttft_ms);
+    push_opt(
+        fields,
+        &format!("{prefix}e2e_latency_ms"),
+        metrics.e2e_latency_ms,
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}inter_token_latency_ms"),
+        metrics.inter_token_latency_ms,
+    );
+    // Requests card: cumulative and scheduling counters.
+    push_opt(
+        fields,
+        &format!("{prefix}total_requests"),
+        metrics.total_requests.map(|v| v as f64),
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}swapped_requests"),
+        metrics.swapped_requests.map(|v| v as f64),
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}preemptions_total"),
+        metrics.preemptions_total.map(|v| v as f64),
+    );
+    // Cache & Speculative Decoding card.
+    push_opt(
+        fields,
+        &format!("{prefix}kv_cache_percent"),
+        metrics.kv_cache_percent,
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}prefix_cache_hit_rate"),
+        metrics.prefix_cache_hit_rate,
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}prefix_cache_queries_total"),
+        metrics.prefix_cache_queries_total.map(|v| v as f64),
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}spec_decode_acceptance_rate"),
+        metrics.spec_decode_acceptance_rate,
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}spec_decode_acceptance_rate_live"),
+        metrics.spec_decode_acceptance_rate_live,
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}spec_decode_mean_acceptance_length"),
+        metrics.spec_decode_mean_acceptance_length,
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}spec_decode_accepted_tokens_total"),
+        metrics.spec_decode_accepted_tokens_total.map(|v| v as f64),
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}spec_decode_draft_tokens_total"),
+        metrics.spec_decode_draft_tokens_total.map(|v| v as f64),
+    );
+    // Throughput cards: prefill (prompt) and decode (generation) live
+    // rates, running averages, per-request averages, and cumulative totals
+    // ("Processed" / "Generated" on the cards). The totals are raw
+    // engine-lifetime counters: they reset only when the engine restarts.
+    push_opt(
+        fields,
+        &format!("{prefix}prompt_tokens_per_sec"),
+        metrics.prompt_tokens_per_sec,
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}avg_prompt_tokens_per_sec"),
+        metrics.avg_prompt_tokens_per_sec,
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}per_request_prompt_tps"),
+        metrics.per_request_prompt_tps,
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}total_prompt_tokens"),
+        metrics.total_prompt_tokens.map(|v| v as f64),
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}avg_tokens_per_sec"),
+        metrics.avg_tokens_per_sec,
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}per_request_tps"),
+        metrics.per_request_tps,
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}total_generation_tokens"),
+        metrics.total_generation_tokens.map(|v| v as f64),
+    );
+    // Latency card fields not covered by the original six, plus the
+    // SLO goodput card. Percentile and raw histogram fields stay UI-only
+    // (the frontend recomputes goodput/latency mode from them).
+    push_opt(
+        fields,
+        &format!("{prefix}queue_time_ms"),
+        metrics.queue_time_ms,
+    );
+    push_opt(fields, &format!("{prefix}tpot_ms"), metrics.tpot_ms);
+    push_opt(
+        fields,
+        &format!("{prefix}avg_batch_size"),
+        metrics.avg_batch_size,
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}ttft_goodput_pct"),
+        metrics.ttft_goodput_pct,
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}itl_goodput_pct"),
+        metrics.itl_goodput_pct,
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}tpot_goodput_pct"),
+        metrics.tpot_goodput_pct,
+    );
+    push_opt(
+        fields,
+        &format!("{prefix}e2e_goodput_pct"),
+        metrics.e2e_goodput_pct,
+    );
+}
+
+/// One HEC event for a field set, in the target's [`MetricMode`]. `_time`
+/// comes from the host clock (the snapshot's own timestamp), never HEC
+/// receive time — a delayed flush must not land at "now".
+fn metric_event(
+    timestamp_ms: u64,
+    host: &str,
+    index: &str,
+    mode: MetricMode,
+    fields: Map<String, Value>,
+) -> Value {
     let mut event = json!({
-        // `_time` from the host clock (the snapshot's own timestamp), never
-        // HEC receive time — a delayed flush must not land at "now".
-        "time": snapshot.timestamp_ms / 1000,
+        "time": timestamp_ms / 1000,
         "host": host,
         "source": SOURCE,
         "sourcetype": METRICS_SOURCTYPE,
@@ -631,7 +689,9 @@ pub fn build_metric_event(
         // Splunk's multiple-measurement metrics format: "event" must be the
         // literal string "metric" and the metric_name:* fields go under
         // "fields", not "event" — a metrics-type index silently fails to
-        // index anything sent without this marker.
+        // index anything sent without this marker. The engine
+        // `inference_engine`/`model` fields ride the same map, where a metrics
+        // index takes them as searchable metric dimensions.
         MetricMode::Metrics => {
             body.insert("event".to_string(), Value::String("metric".to_string()));
             body.insert("fields".to_string(), Value::Object(fields));
@@ -650,17 +710,15 @@ pub fn build_metric_event(
     event
 }
 
-/// `metric_name:engine.<type>.` prefix for engine metrics, e.g.
-/// `metric_name:engine.vllm.req_running`.
-fn engine_type_key(engine_type: &EngineType) -> String {
-    format!(
-        "metric_name:engine.{}.",
-        serde_json::to_value(engine_type)
-            .ok()
-            .and_then(|v| v.as_str().map(String::from))
-            .unwrap_or_default()
-            .to_lowercase()
-    )
+/// The engine type as the `inference_engine` field value: the serde spelling
+/// lowercased — the same value the metric names used to carry as a prefix,
+/// so a search on the old name still finds the engine it meant.
+fn engine_type_name(engine_type: &EngineType) -> String {
+    serde_json::to_value(engine_type)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_default()
+        .to_lowercase()
 }
 
 fn push_opt(map: &mut Map<String, Value>, key: &str, value: Option<f64>) {
@@ -1190,7 +1248,7 @@ pub async fn run_exporter(
             }
 
             let mut batch: Vec<Value> = exporter.backlog.drain(..).collect();
-            batch.push(build_metric_event(
+            batch.extend(build_metric_events(
                 &snapshot,
                 &host,
                 target.sample_index(),
@@ -1705,7 +1763,7 @@ mod tests {
     // -- serialization -------------------------------------------------------
 
     #[test]
-    fn metric_event_carries_identity_in_the_name_and_host_clock_time() {
+    fn the_host_only_event_carries_the_host_metrics_and_host_clock_time() {
         let snap = snapshot(|s| {
             s.gpus = vec![
                 empty_gpu(0),
@@ -1716,18 +1774,19 @@ mod tests {
             ];
         });
 
-        let event = build_metric_event(&snap, "dgx-01", "metrics", MetricMode::Metrics);
-        let inner = &event["fields"];
+        let events = build_metric_events(&snap, "dgx-01", "metrics", MetricMode::Metrics);
+        assert_eq!(events.len(), 1, "no engines: the host-only fallback event");
+        let inner = &events[0]["fields"];
 
-        assert_eq!(event["time"], 1_723_800_000);
-        assert_eq!(event["host"], "dgx-01");
-        assert_eq!(event["source"], "spark-dashboard");
-        assert_eq!(event["sourcetype"], "spark_dashboard");
-        assert_eq!(event["index"], "metrics");
+        assert_eq!(events[0]["time"], 1_723_800_000);
+        assert_eq!(events[0]["host"], "dgx-01");
+        assert_eq!(events[0]["source"], "spark-dashboard");
+        assert_eq!(events[0]["sourcetype"], "spark_dashboard");
+        assert_eq!(events[0]["index"], "metrics");
         // Splunk's multiple-measurement metrics format: "event" must be the
         // literal string "metric", not the fields payload — a metrics-type
         // index silently drops anything sent without this exact marker.
-        assert_eq!(event["event"], "metric");
+        assert_eq!(events[0]["event"], "metric");
         assert_eq!(inner["metric_name:gpu0.utilization_pct"], 87.0);
         assert_eq!(inner["metric_name:gpu0.power_watts"], 142.5);
         assert_eq!(inner["metric_name:gpu1.utilization_pct"], 12.0);
@@ -1748,16 +1807,20 @@ mod tests {
             s.gpus = vec![empty_gpu(0)];
         });
 
-        let event = build_metric_event(&snap, "dgx-01", "main", MetricMode::Events);
-        let inner = &event["event"];
+        let events = build_metric_events(&snap, "dgx-01", "main", MetricMode::Events);
+        assert_eq!(events.len(), 1, "no engines: the host-only fallback event");
+        let inner = &events[0]["event"];
 
         // The marker is what makes a metrics index index a metric; without it
         // the same event is an ordinary event. Its absence is the whole mode.
-        assert_ne!(event["event"], json!("metric"));
-        assert!(event.get("fields").is_none(), "no fields key for events");
-        assert_eq!(event["index"], "main");
+        assert_ne!(events[0]["event"], json!("metric"));
+        assert!(
+            events[0].get("fields").is_none(),
+            "no fields key for events"
+        );
+        assert_eq!(events[0]["index"], "main");
         // Same envelope, so a search can key on the sourcetype in either mode.
-        assert_eq!(event["sourcetype"], "spark_dashboard");
+        assert_eq!(events[0]["sourcetype"], "spark_dashboard");
         assert_eq!(inner["gpu0_utilization_pct"], 87.0);
         assert_eq!(inner["cpu_utilization_pct"], 12.5);
         assert_eq!(inner["memory_used_bytes"], 4.0);
@@ -1771,19 +1834,56 @@ mod tests {
     }
 
     #[test]
-    fn events_mode_keeps_engine_identity_in_the_flat_name() {
+    fn engine_events_carry_the_engine_and_model_as_fields() {
         let snap = snapshot(|s| {
             s.engines = vec![EngineSnapshot {
-                metric_groups: crate::engines::MetricGroup::all(),
+                model: Some(ModelInfo::named("llama-3-8b-instruct")),
                 metrics: Some(EngineMetrics {
+                    active_requests: Some(4),
+                    queued_requests: Some(0),
                     tokens_per_sec: Some(120.0),
                     ..EngineMetrics::default()
                 }),
                 ..engine_with(Some(4), Some(0))
             }];
         });
-        let inner = &build_metric_event(&snap, "h", "main", MetricMode::Events)["event"];
-        assert_eq!(inner["engine_vllm_tokens_per_sec"], 120.0);
+
+        let events = build_metric_events(&snap, "h", "main", MetricMode::Events);
+        assert_eq!(events.len(), 1);
+        let inner = &events[0]["event"];
+        // Identity is a field, not a name prefix: the metric name is bare.
+        assert_eq!(inner["inference_engine"], "vllm");
+        assert_eq!(inner["model"], "llama-3-8b-instruct");
+        assert_eq!(inner["tokens_per_sec"], 120.0);
+        assert_eq!(inner["req_running"], 4.0);
+        assert!(inner.get("engine_vllm_tokens_per_sec").is_none());
+        assert!(inner
+            .as_object()
+            .unwrap()
+            .keys()
+            .all(|key| !key.contains('.')));
+    }
+
+    #[test]
+    fn an_engine_without_metrics_yields_the_host_only_event() {
+        let snap = snapshot(|s| {
+            s.engines = vec![EngineSnapshot {
+                metrics: None,
+                ..engine_with(None, None)
+            }];
+        });
+
+        // Fail-open: a broken /metrics scrape must not stop the host figures.
+        let events = build_metric_events(&snap, "h", "main", MetricMode::Events);
+        assert_eq!(
+            events.len(),
+            1,
+            "no engine reports metrics: host-only fallback"
+        );
+        let inner = &events[0]["event"];
+        assert_eq!(inner["cpu_utilization_pct"], 12.5);
+        assert!(inner.get("inference_engine").is_none());
+        assert!(inner.get("model").is_none());
     }
 
     #[test]
@@ -1793,11 +1893,11 @@ mod tests {
             "gpu0_utilization_pct"
         );
         assert_eq!(
-            event_field_name("metric_name:engine.vllm.req_running"),
-            "engine_vllm_req_running"
+            event_field_name("metric_name:tokens_per_sec"),
+            "tokens_per_sec"
         );
-        // Already-flat keys (none today) pass through untouched.
-        assert_eq!(event_field_name("already_flat"), "already_flat");
+        // Dimension keys carry no prefix and pass through untouched.
+        assert_eq!(event_field_name("inference_engine"), "inference_engine");
     }
 
     #[test]
@@ -1816,10 +1916,10 @@ mod tests {
     }
 
     #[test]
-    fn engine_metrics_use_the_engine_type_prefix() {
+    fn two_engines_of_the_same_type_get_their_own_events() {
         let snap = snapshot(|s| {
-            s.engines = vec![EngineSnapshot {
-                metric_groups: crate::engines::MetricGroup::all(),
+            let first_engine = EngineSnapshot {
+                model: Some(ModelInfo::named("fast-model")),
                 metrics: Some(EngineMetrics {
                     active_requests: Some(4),
                     queued_requests: Some(0),
@@ -1829,15 +1929,41 @@ mod tests {
                     ..EngineMetrics::default()
                 }),
                 ..engine_with(Some(4), Some(0))
-            }];
+            };
+            let second_engine = EngineSnapshot {
+                metrics: Some(EngineMetrics {
+                    active_requests: Some(1),
+                    queued_requests: Some(2),
+                    tokens_per_sec: Some(30.0),
+                    ..EngineMetrics::default()
+                }),
+                ..engine_with(Some(1), Some(2))
+            };
+            s.engines = vec![first_engine, second_engine];
         });
 
-        let event = build_metric_event(&snap, "dgx-01", "metrics", MetricMode::Metrics);
-        let inner = &event["fields"];
-        assert_eq!(inner["metric_name:engine.vllm.req_running"], 4.0);
-        assert_eq!(inner["metric_name:engine.vllm.req_waiting"], 0.0);
-        assert_eq!(inner["metric_name:engine.vllm.tokens_per_sec"], 120.0);
-        assert_eq!(inner["metric_name:engine.vllm.e2e_latency_ms"], 900.0);
+        // One event per engine — same type, so the old name prefix could
+        // not tell them apart and the second engine's fields overwrote the first.
+        let events = build_metric_events(&snap, "dgx-01", "metrics", MetricMode::Metrics);
+        assert_eq!(events.len(), 2);
+        let first = &events[0]["fields"];
+        assert_eq!(first["inference_engine"], "vllm");
+        assert_eq!(first["model"], "fast-model");
+        assert_eq!(first["metric_name:tokens_per_sec"], 120.0);
+        assert_eq!(first["metric_name:ttft_ms"], 80.0);
+        assert_eq!(first["metric_name:e2e_latency_ms"], 900.0);
+        assert_eq!(first["metric_name:req_running"], 4.0);
+        assert_eq!(first["metric_name:req_waiting"], 0.0);
+        let second = &events[1]["fields"];
+        assert_eq!(second["metric_name:tokens_per_sec"], 30.0);
+        assert_eq!(second["metric_name:req_waiting"], 2.0);
+        assert!(
+            second.get("model").is_none(),
+            "model absent when unresolved"
+        );
+        // Host metrics ride along in every event.
+        assert_eq!(first["metric_name:cpu.utilization_pct"], 12.5);
+        assert_eq!(second["metric_name:cpu.utilization_pct"], 12.5);
     }
 
     /// The Requests and Cache & Speculative Decoding cards are now part of
@@ -1866,37 +1992,22 @@ mod tests {
             }];
         });
 
-        let event = build_metric_event(&snap, "dgx-01", "metrics", MetricMode::Metrics);
-        let inner = &event["fields"];
-        assert_eq!(inner["metric_name:engine.vllm.total_requests"], 412.0);
-        assert_eq!(inner["metric_name:engine.vllm.swapped_requests"], 0.0);
-        assert_eq!(inner["metric_name:engine.vllm.preemptions_total"], 3.0);
-        assert_eq!(inner["metric_name:engine.vllm.kv_cache_percent"], 72.5);
-        assert_eq!(inner["metric_name:engine.vllm.prefix_cache_hit_rate"], 58.0);
+        let events = build_metric_events(&snap, "dgx-01", "metrics", MetricMode::Metrics);
+        let inner = &events[0]["fields"];
+        assert_eq!(inner["metric_name:total_requests"], 412.0);
+        assert_eq!(inner["metric_name:swapped_requests"], 0.0);
+        assert_eq!(inner["metric_name:preemptions_total"], 3.0);
+        assert_eq!(inner["metric_name:kv_cache_percent"], 72.5);
+        assert_eq!(inner["metric_name:prefix_cache_hit_rate"], 58.0);
+        assert_eq!(inner["metric_name:prefix_cache_queries_total"], 900.0);
+        assert_eq!(inner["metric_name:spec_decode_acceptance_rate"], 74.0);
+        assert_eq!(inner["metric_name:spec_decode_acceptance_rate_live"], 81.0);
+        assert_eq!(inner["metric_name:spec_decode_mean_acceptance_length"], 1.9);
         assert_eq!(
-            inner["metric_name:engine.vllm.prefix_cache_queries_total"],
-            900.0
-        );
-        assert_eq!(
-            inner["metric_name:engine.vllm.spec_decode_acceptance_rate"],
-            74.0
-        );
-        assert_eq!(
-            inner["metric_name:engine.vllm.spec_decode_acceptance_rate_live"],
-            81.0
-        );
-        assert_eq!(
-            inner["metric_name:engine.vllm.spec_decode_mean_acceptance_length"],
-            1.9
-        );
-        assert_eq!(
-            inner["metric_name:engine.vllm.spec_decode_accepted_tokens_total"],
+            inner["metric_name:spec_decode_accepted_tokens_total"],
             1500.0
         );
-        assert_eq!(
-            inner["metric_name:engine.vllm.spec_decode_draft_tokens_total"],
-            2000.0
-        );
+        assert_eq!(inner["metric_name:spec_decode_draft_tokens_total"], 2000.0);
     }
 
     /// The Prefill/Decode throughput, Latency, and SLO Goodput cards are part
@@ -1928,37 +2039,22 @@ mod tests {
             }];
         });
 
-        let event = build_metric_event(&snap, "dgx-01", "metrics", MetricMode::Metrics);
-        let inner = &event["fields"];
-        assert_eq!(
-            inner["metric_name:engine.vllm.prompt_tokens_per_sec"],
-            1200.0
-        );
-        assert_eq!(
-            inner["metric_name:engine.vllm.avg_prompt_tokens_per_sec"],
-            950.0
-        );
-        assert_eq!(
-            inner["metric_name:engine.vllm.per_request_prompt_tps"],
-            1100.0
-        );
-        assert_eq!(
-            inner["metric_name:engine.vllm.total_prompt_tokens"],
-            480_000.0
-        );
-        assert_eq!(inner["metric_name:engine.vllm.avg_tokens_per_sec"], 60.0);
-        assert_eq!(inner["metric_name:engine.vllm.per_request_tps"], 72.0);
-        assert_eq!(
-            inner["metric_name:engine.vllm.total_generation_tokens"],
-            190_000.0
-        );
-        assert_eq!(inner["metric_name:engine.vllm.queue_time_ms"], 4.5);
-        assert_eq!(inner["metric_name:engine.vllm.tpot_ms"], 15.2);
-        assert_eq!(inner["metric_name:engine.vllm.avg_batch_size"], 3.5);
-        assert_eq!(inner["metric_name:engine.vllm.ttft_goodput_pct"], 91.0);
-        assert_eq!(inner["metric_name:engine.vllm.itl_goodput_pct"], 84.0);
-        assert_eq!(inner["metric_name:engine.vllm.tpot_goodput_pct"], 96.0);
-        assert_eq!(inner["metric_name:engine.vllm.e2e_goodput_pct"], 77.0);
+        let events = build_metric_events(&snap, "dgx-01", "metrics", MetricMode::Metrics);
+        let inner = &events[0]["fields"];
+        assert_eq!(inner["metric_name:prompt_tokens_per_sec"], 1200.0);
+        assert_eq!(inner["metric_name:avg_prompt_tokens_per_sec"], 950.0);
+        assert_eq!(inner["metric_name:per_request_prompt_tps"], 1100.0);
+        assert_eq!(inner["metric_name:total_prompt_tokens"], 480_000.0);
+        assert_eq!(inner["metric_name:avg_tokens_per_sec"], 60.0);
+        assert_eq!(inner["metric_name:per_request_tps"], 72.0);
+        assert_eq!(inner["metric_name:total_generation_tokens"], 190_000.0);
+        assert_eq!(inner["metric_name:queue_time_ms"], 4.5);
+        assert_eq!(inner["metric_name:tpot_ms"], 15.2);
+        assert_eq!(inner["metric_name:avg_batch_size"], 3.5);
+        assert_eq!(inner["metric_name:ttft_goodput_pct"], 91.0);
+        assert_eq!(inner["metric_name:itl_goodput_pct"], 84.0);
+        assert_eq!(inner["metric_name:tpot_goodput_pct"], 96.0);
+        assert_eq!(inner["metric_name:e2e_goodput_pct"], 77.0);
     }
 
     /// vLLM only emits `vllm:spec_decode_*` counters when speculative decoding
@@ -1970,8 +2066,8 @@ mod tests {
             s.engines = vec![engine_with(Some(1), Some(0))];
         });
 
-        let event = build_metric_event(&snap, "dgx-01", "metrics", MetricMode::Metrics);
-        let inner = &event["fields"];
+        let events = build_metric_events(&snap, "dgx-01", "metrics", MetricMode::Metrics);
+        let inner = &events[0]["fields"];
         for key in [
             "spec_decode_acceptance_rate",
             "spec_decode_acceptance_rate_live",
@@ -1983,7 +2079,7 @@ mod tests {
                 inner
                     .as_object()
                     .unwrap()
-                    .get(&format!("metric_name:engine.vllm.{key}"))
+                    .get(&format!("metric_name:{key}"))
                     .is_none(),
                 "{key} must be absent when the engine has no spec decode"
             );

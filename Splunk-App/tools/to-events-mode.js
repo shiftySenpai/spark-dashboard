@@ -16,6 +16,11 @@
  *   → | search index=main sourcetype=spark_dashboard earliest=-10m
  *     | bin _time span=10s | stats avg(gpu0_utilization_pct) AS util, … by _time
  *
+ * Dimension filters in the mstats WHERE clause carry over into the search
+ * line: engine metrics name their identity in the `inference_engine` and
+ * `model` fields on the event, not in the metric name, so the engine
+ * base's `AND inference_engine=vllm` becomes a plain search term.
+ *
  * The alias after `AS` is preserved verbatim, so the 16 `ds.chain` sources
  * (`| fields _time, util`), the 84 visualizations and the whole absolute layout
  * carry over untouched. Field names flatten exactly the way the exporter does
@@ -52,11 +57,25 @@ const SOURCETYPE = 'spark_dashboard';
 const flat = (metric) => metric.replace(/\./g, '_');
 
 /**
+ * Dimension filters from the canonical mstats WHERE clause — e.g.
+ * `AND inference_engine=vllm`. The events twin carries them into its search
+ * line as ordinary search terms; `index`/`earliest`/`latest`/`span` are
+ * time/index options, not dimensions.
+ */
+function dimensionFilters(query) {
+  const options = new Set(['index', 'earliest', 'latest', 'span']);
+  return [...query.matchAll(/\bAND\s+(\w+)=("[^"]*"|\S+)/g)]
+    .map((m) => [m[1], m[2]])
+    .filter(([name]) => !options.has(name))
+    .map(([name, value]) => `${name}=${value}`);
+}
+/**
  * A wide `mstats avg(m) AS a, …` aggregate becomes a bucketed `stats` over the
  * flattened names. `by _time` is what keeps the chain sources' `_time` column.
  */
-function wideAggregate({ span, earliest, pairs, tail }) {
-  const source = `| search index=${EVENTS_INDEX} sourcetype=${SOURCETYPE} earliest=${earliest}`;
+function wideAggregate({ span, earliest, pairs, tail, filters = [] }) {
+  const terms = [...filters, `earliest=${earliest}`].join(' ');
+  const source = `| search index=${EVENTS_INDEX} sourcetype=${SOURCETYPE} ${terms}`;
   const stats = pairs
     .map(([metric, alias]) => `avg(${flat(metric)}) AS ${alias}`)
     .join(', ');
@@ -82,14 +101,20 @@ function rewrite(id, source) {
   switch (id) {
     case 'ds_base_engine':
     case 'ds_base_hw':
-      return wideAggregate({ span, earliest, pairs: parsePairs(query), tail: '| eval ref_time=now()' });
+      return wideAggregate({
+        span,
+        earliest,
+        pairs: parsePairs(query),
+        filters: dimensionFilters(query),
+        tail: '| eval ref_time=now()',
+      });
 
     case 'ds_sv_feed':
       // "is anything arriving" over the last 3 minutes — count of samples that
       // carry the engine's decode-rate field, which is what the metric counted.
       return (
-        `| search index=${EVENTS_INDEX} sourcetype=${SOURCETYPE} earliest=-3m` +
-        ' | stats count(engine_vllm_tokens_per_sec) AS c' +
+        `| search index=${EVENTS_INDEX} sourcetype=${SOURCETYPE} inference_engine=vllm earliest=-3m` +
+        ' | stats count(tokens_per_sec) AS c' +
         ' | eval status=if(c>0,"live","down")'
       );
 
@@ -109,8 +134,8 @@ function rewrite(id, source) {
       // No inline `earliest`: this source carries its own queryParameters
       // (earliest=0), exactly as the metrics version did.
       return (
-        `| search index=${EVENTS_INDEX} sourcetype=${SOURCETYPE}` +
-        ' | stats max(engine_vllm_total_generation_tokens) as max_token' +
+        `| search index=${EVENTS_INDEX} sourcetype=${SOURCETYPE} inference_engine=vllm` +
+        ' | stats max(total_generation_tokens) as max_token' +
         ' | eval lifetime_token_gen = round(max_token,0)' +
         ' | table lifetime_token_gen'
       );

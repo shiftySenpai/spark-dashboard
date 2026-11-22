@@ -1410,7 +1410,7 @@
     "ds_base_engine": {
       "name": "Base: engine metrics (10m, 10s buckets)",
       "options": {
-        "query": "| search index=main sourcetype=spark_dashboard earliest=-10m | bin _time span=10s | stats avg(engine_vllm_prompt_tokens_per_sec) AS prompt_live, avg(engine_vllm_avg_prompt_tokens_per_sec) AS prompt_avg, avg(engine_vllm_per_request_prompt_tps) AS prompt_perreq, avg(engine_vllm_total_prompt_tokens) AS prompt_total, avg(engine_vllm_tokens_per_sec) AS decode_live, avg(engine_vllm_avg_tokens_per_sec) AS decode_avg, avg(engine_vllm_per_request_tps) AS decode_perreq, avg(engine_vllm_total_generation_tokens) AS decode_total, avg(engine_vllm_ttft_ms) AS ttft, avg(engine_vllm_e2e_latency_ms) AS e2e_ms, avg(engine_vllm_queue_time_ms) AS queue, avg(engine_vllm_tpot_ms) AS tpot, avg(engine_vllm_avg_batch_size) AS batch, avg(engine_vllm_req_running) AS active, avg(engine_vllm_req_waiting) AS queued, avg(engine_vllm_total_requests) AS total, avg(engine_vllm_swapped_requests) AS swapped, avg(engine_vllm_preemptions_total) AS preempt, avg(engine_vllm_kv_cache_percent) AS kv, avg(engine_vllm_prefix_cache_hit_rate) AS prefix_hit, avg(engine_vllm_prefix_cache_queries_total) AS prefix_q, avg(engine_vllm_spec_decode_acceptance_rate) AS tar, avg(engine_vllm_spec_decode_accepted_tokens_total) AS accepted, avg(engine_vllm_spec_decode_draft_tokens_total) AS draft by _time | eval ref_time=now()",
+        "query": "| search index=main sourcetype=spark_dashboard inference_engine=vllm earliest=-10m | bin _time span=10s | stats avg(prompt_tokens_per_sec) AS prompt_live, avg(avg_prompt_tokens_per_sec) AS prompt_avg, avg(per_request_prompt_tps) AS prompt_perreq, avg(total_prompt_tokens) AS prompt_total, avg(tokens_per_sec) AS decode_live, avg(avg_tokens_per_sec) AS decode_avg, avg(per_request_tps) AS decode_perreq, avg(total_generation_tokens) AS decode_total, avg(ttft_ms) AS ttft, avg(e2e_latency_ms) AS e2e_ms, avg(queue_time_ms) AS queue, avg(tpot_ms) AS tpot, avg(avg_batch_size) AS batch, avg(req_running) AS active, avg(req_waiting) AS queued, avg(total_requests) AS total, avg(swapped_requests) AS swapped, avg(preemptions_total) AS preempt, avg(kv_cache_percent) AS kv, avg(prefix_cache_hit_rate) AS prefix_hit, avg(prefix_cache_queries_total) AS prefix_q, avg(spec_decode_acceptance_rate) AS tar, avg(spec_decode_accepted_tokens_total) AS accepted, avg(spec_decode_draft_tokens_total) AS draft by _time | eval ref_time=now()",
         "queryParameters": {},
         "refresh": "5s"
       },
@@ -1540,7 +1540,7 @@
     "ds_eRZ5qtxj": {
       "name": "Lifetime Token Generation",
       "options": {
-        "query": "| search index=main sourcetype=spark_dashboard | stats max(engine_vllm_total_generation_tokens) as max_token | eval lifetime_token_gen = round(max_token,0) | table lifetime_token_gen",
+        "query": "| search index=main sourcetype=spark_dashboard inference_engine=vllm | stats max(total_generation_tokens) as max_token | eval lifetime_token_gen = round(max_token,0) | table lifetime_token_gen",
         "queryParameters": {
           "earliest": "0",
           "latest": ""
@@ -1570,7 +1570,7 @@
     "ds_sv_feed": {
       "name": "vLLM feed status",
       "options": {
-        "query": "| search index=main sourcetype=spark_dashboard earliest=-3m | stats count(engine_vllm_tokens_per_sec) AS c | eval status=if(c>0,\"live\",\"down\")",
+        "query": "| search index=main sourcetype=spark_dashboard inference_engine=vllm earliest=-3m | stats count(tokens_per_sec) AS c | eval status=if(c>0,\"live\",\"down\")",
         "queryParameters": {},
         "refresh": "5s"
       },

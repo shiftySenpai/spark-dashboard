@@ -48,7 +48,7 @@ Every metric series the dashboard already puts on the HEC wire, **except**
 every detected engine reports.
 
 There is deliberately no second field list. The series set is derived from the
-same flattening that `build_metric_event` (`src/hec.rs:398`) performs, and engine
+same flattening that `build_metric_events` (`src/hec.rs`) performs, and engine
 series follow ADR 0004 — an engine that starts declaring a new group adds series
 here with no change to this module. One source of truth, one place to be wrong.
 
@@ -130,15 +130,17 @@ ADR 0001 keeps control-plane traffic off the metrics firehose), plus
 optional **History** panel an operator adds to a page like any other panel.
 
 The series vocabulary is the HEC flattening, not a second naming scheme:
-`src/sinks/store.rs` asks `hec::build_metric_event` what a snapshot contains and
-splits what the wire carries inside the *name* back out into a scope —
-`gpu0.utilization_pct` becomes metric `gpu.utilization_pct` with scope `gpu0`, and
-`engine.vllm.req_running` becomes metric `engine.req_running` with the endpoint as
-its scope, because the type is what two engines of a kind share and the endpoint is
-what distinguishes them. `scope` is a comma list; empty means every scope that has
-series, which is how "one line per GPU" and "one line per engine" are the same
-request. A new adapter field becomes a stored series with no frontend change, and
-the store's series list cannot drift from the exporter's.
+`src/sinks/store.rs` asks `hec::build_metric_events` what a snapshot contains.
+GPU metrics keep their device in the name — `gpu0.utilization_pct` becomes
+metric `gpu.utilization_pct` with scope `gpu0`. Engine metrics arrive on per-engine
+events as bare names with the engine in the `inference_engine` field (amended
+2026-11-22 — the wire used to carry the type in the name); the store prefixes
+them `engine.` (`engine.req_running`) and scopes them by endpoint, because two
+engines can serve the same model and the endpoint is what distinguishes them.
+`scope` is a comma list; empty means every scope that has series, which is how
+"one line per GPU" and "one line per engine" are the same request. A new adapter
+field becomes a stored series with no frontend change, and the store's series list
+cannot drift from the exporter's.
 
 Ranges 15 m / 1 h / 6 h / 24 h; aggregations **min / max / avg / median**; grouping
 by GPU and by engine. Stored data stays raw at 1 s and bucketing happens **at read

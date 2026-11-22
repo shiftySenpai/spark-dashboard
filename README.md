@@ -643,20 +643,26 @@ dialog), so there is nothing on the host, in `.env`, or on the CLI.
 - **Off by default.** The exporter only runs when the document carries a
   usable `export.hec` target; a fresh or empty document exports nothing.
 - **You choose how the samples are sent** (**Metric samples** in the dialog;
-  `export.hec.metrics_mode`). Both are one event per sample, never one per
-  metric:
+  `export.hec.metrics_mode`). Each sample is one event per reporting engine —
+  the engine's metrics plus the host metrics repeated in each event — never
+  one event per metric:
   - **Metric events** (default) — Splunk's multiple-measurement format,
     `event: "metric"` with `metric_name:*` fields under `fields`, into the
     **Metrics index**, which must be a metrics-type index (`datatype = metric`).
+    The engine names itself in `inference_engine` and `model` fields, which a
+    metrics index indexes as searchable dimensions: `mstats
+    avg(tokens_per_sec) WHERE index=ai-perf AND inference_engine=vllm`.
     Compact, and what the shipped Splunk dashboards query with `mstats`. A
     standard index accepts these and indexes nothing.
-  - **Plain events** — one JSON event per sample into the **Events index**,
-    with flat field names (`gpu0_utilization_pct`, `engine_vllm_tokens_per_sec`)
-    so an ordinary search finds them: `sourcetype=spark_dashboard | stats
-    avg(gpu0_utilization_pct) by host`. No `mstats`, no `metric_name`, which is
-    what people typing SPL by hand — and LLMs writing it — need. Costs more
-    index storage than metric events; measured on a 3-GPU + 2-engine host at a
-    1 s cadence this is ~180 MB/day either way.
+  - **Plain events** — one JSON event per engine into the **Events index**,
+    with flat field names (`gpu0_utilization_pct`, `tokens_per_sec`) and the
+    identity fields `inference_engine` / `model` in the event itself, so an
+    ordinary search finds them: `sourcetype=spark_dashboard inference_engine=vllm | stats avg(tokens_per_sec) by model`.
+    No `mstats`, no `metric_name`, which is what people typing SPL by hand
+    — and LLMs writing it — need. Costs more index storage than metric
+    events, and the host metrics now repeat in every engine event; the
+    ~180 MB/day figure measured on a 3-GPU + 2-engine host at a 1 s cadence
+    predates that split and is a lower bound.
 
   GPU faults, engine-model records and the startup record are plain events in
   the Events index in **both** modes.

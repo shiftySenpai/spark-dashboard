@@ -70,15 +70,25 @@ it('falls back to "not reporting" on a server older than the block', async () =>
 })
 
 it('saves both switches off as an explicit section, which is how the server turns them off', async () => {
-  const { save } = renderPane()
+  // Start from a host that has both sinks on: writing the off state is only a
+  // change when there is one to make, and Save is inert while the pane still
+  // matches the host.
+  const { save } = renderPane({
+    document: {
+      ...bareDocument,
+      logging: { events_file: true, metrics_store: true, retention_hours: 48 },
+    },
+  })
 
+  await userEvent.click(screen.getByLabelText(/Write events to a local file/i))
+  await userEvent.click(screen.getByLabelText(/Store metric history/i))
   await userEvent.click(screen.getByRole('button', { name: 'Save' }))
 
   await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
   const sent = save.mock.calls[0][0]
   // Absent would leave the previous setting on the server; presence with both
   // false is what the operator just clicked.
-  expect(sent.logging).toEqual({ events_file: false, metrics_store: false, retention_hours: 24 })
+  expect(sent.logging).toEqual({ events_file: false, metrics_store: false, retention_hours: 48 })
 })
 
 it('clamps a hand-typed retention instead of refusing the save', async () => {

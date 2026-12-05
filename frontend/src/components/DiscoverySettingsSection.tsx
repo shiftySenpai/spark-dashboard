@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { SettingsSaveBar } from '@/components/SettingsSaveBar'
+import { useSettingsPaneReport, type SettingsPaneReporter } from '@/components/settingsPane'
 import { useDiscovery } from '@/hooks/useDiscovery'
 import { useLatestSnapshot } from '@/hooks/useMetricsStore'
 import { requestScan, saveDiscoveryConfig, type TargetError } from '@/lib/discovery'
@@ -17,6 +19,8 @@ interface DiscoverySettingsSectionProps {
   document: DashboardDocument | null
   readOnly: boolean
   save: (document: DashboardDocument) => Promise<SaveOutcome['status']>
+  /** The dialog's close guard reads this pane's pending changes through it. */
+  onReport?: SettingsPaneReporter
 }
 
 /** What one finding will be monitored as. A confident finding arrives with its
@@ -46,6 +50,7 @@ export function DiscoverySettingsSection({
   document,
   readOnly,
   save,
+  onReport,
 }: DiscoverySettingsSectionProps) {
   const status = useDiscovery(2000, open)
   const snapshot = useLatestSnapshot()
@@ -107,14 +112,14 @@ export function DiscoverySettingsSection({
     (finding) => !dismissed.includes(finding.endpoint),
   )
 
-  const handleSaveConfig = async () => {
+  const handleSaveConfig = async (): Promise<'saved' | 'failed' | 'confirm'> => {
     // The switch is the dangerous half, so it is the one that asks. A first
     // click arms it and shows what a sweep means in endpoints and ports; the
     // second click writes it.
     if (enabled && !status?.enabled && !confirming) {
       setConfirming(true)
       setSaveState('idle')
-      return
+      return 'confirm'
     }
     setSaveState('saving')
     const outcome = await saveDiscoveryConfig(enabled, targetList)
@@ -122,11 +127,12 @@ export function DiscoverySettingsSection({
     if (outcome.status === 'invalid') {
       setErrors(outcome.errors)
       setSaveState('failed')
-      return
+      return 'failed'
     }
     setErrors([])
     setSaveState(outcome.status === 'saved' ? 'saved' : 'failed')
     if (outcome.status === 'saved' && enabled) void requestScan()
+    return outcome.status === 'saved' ? 'saved' : 'failed'
   }
 
   /** Adopt one finding: the same document write the Engines pane performs. */
@@ -148,6 +154,30 @@ export function DiscoverySettingsSection({
   // would be a lie that outlives the poll on a slow server: an operator who read
   // it and stopped looking would believe a scanner was off when it was on.
   const loaded = status !== null
+
+  // This pane writes its own route rather than the document, so it hands the
+  // dialog a `save` instead of a `patch`. Not-loaded counts as clean: until the
+  // first read there is nothing to be dirty about, and Save is blocked anyway.
+  const serverTargets = (status?.targets ?? []).join('\n')
+  const dirty = loaded && (enabled !== (status?.enabled ?? false) || targets !== serverTargets)
+  useSettingsPaneReport(
+    'discovery',
+    {
+      dirty,
+      changes: dirty
+        ? [
+            ...(enabled !== (status?.enabled ?? false)
+              ? [`LAN discovery turned ${enabled ? 'on' : 'off'}`]
+              : []),
+            ...(targets !== serverTargets
+              ? [`LAN discovery targets: ${targetList.length || 'none'}`]
+              : []),
+          ]
+        : [],
+      save: async () => ((await handleSaveConfig()) === 'saved' ? 'saved' : 'failed'),
+    },
+    onReport,
+  )
 
   return (
     <section className="space-y-3">
@@ -235,10 +265,14 @@ export function DiscoverySettingsSection({
         </ul>
       )}
 
-      <div className="flex items-center gap-2">
-        <Button size="sm" disabled={readOnly || !loaded || saveState === 'saving'} onClick={handleSaveConfig}>
-          {confirming ? 'Confirm: start scanning' : 'Save'}
-        </Button>
+      <SettingsSaveBar
+        dirty={dirty}
+        state={saveState}
+        readOnly={readOnly}
+        label={confirming ? 'Confirm: start scanning' : undefined}
+        blocked={loaded ? undefined : 'Checking what this host is set to do…'}
+        onSave={() => void handleSaveConfig()}
+      >
         <Button
           size="sm"
           variant="outline"
@@ -247,11 +281,7 @@ export function DiscoverySettingsSection({
         >
           {status?.scanning ? 'Scanning…' : 'Scan now'}
         </Button>
-        {saveState === 'saved' && <span className="text-xs text-green-400">Saved</span>}
-        {saveState === 'failed' && errors.length === 0 && (
-          <span className="text-xs text-red-300">Could not save</span>
-        )}
-      </div>
+      </SettingsSaveBar>
 
       <div className="space-y-2 border-t border-white/[0.06] pt-3">
         <h3 className="text-xs font-semibold text-zinc-300">

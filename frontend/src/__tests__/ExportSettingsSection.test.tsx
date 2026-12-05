@@ -114,6 +114,12 @@ describe('ExportSettingsSection', () => {
     const { save } = renderDialog()
     const user = userEvent.setup()
 
+    // Save is inert while the pane holds nothing but what the host already has,
+    // so the test earns a save by changing the one field it does not care
+    // about: what is being proven is that the untouched token never goes back.
+    const eventsIndex = screen.getByLabelText(/Events index/i)
+    await user.clear(eventsIndex)
+    await user.type(eventsIndex, 'events-2')
     await user.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
@@ -121,6 +127,7 @@ describe('ExportSettingsSection', () => {
     expect(next.export?.token).toBe('')
     expect(next.export?.url).toBe(documentWithExport.export?.url)
     expect(next.export?.index).toBe('metrics')
+    expect(next.export?.events_index).toBe('events-2')
   })
 
   it('lets the operator replace the token with a fresh one', async () => {
@@ -139,7 +146,12 @@ describe('ExportSettingsSection', () => {
 
   it('disable removes the section, token included', async () => {
     serveExport(exportingStatus)
-    const { save } = renderDialog()
+    const { save } = renderDialog({
+      document: {
+        ...documentWithExport,
+        engines: { endpoints: [{ endpoint: 'http://127.0.0.1:18500', api_key: '…f3a9' }] },
+      },
+    })
     const user = userEvent.setup()
 
     await user.click(screen.getByRole('button', { name: 'Disable export' }))
@@ -148,6 +160,12 @@ describe('ExportSettingsSection', () => {
     const next = save.mock.calls[0][0] as DashboardDocument
     expect(next.export).toBeUndefined()
     expect(next.pages).toEqual(documentWithExport.pages)
+    // The engines section rides along: the server reads an absent section as
+    // "revoke those keys", so sending a bare document here would delete every
+    // engine API key on the host because someone turned Splunk off.
+    expect(next.engines).toEqual({
+      endpoints: [{ endpoint: 'http://127.0.0.1:18500', api_key: '…f3a9' }],
+    })
   })
 
   it('saves the mode the operator chose', async () => {

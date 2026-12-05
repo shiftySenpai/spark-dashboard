@@ -20,6 +20,8 @@ import {
   type EngineType,
 } from '@/types/metrics'
 import { Button } from '@/components/ui/button'
+import { SettingsSaveBar } from '@/components/SettingsSaveBar'
+import { useSettingsPaneReport, type SettingsPaneReporter } from '@/components/settingsPane'
 
 const FIELD_CLASS =
   'w-full rounded-md border border-white/10 bg-black/30 px-2.5 py-1.5 text-sm text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-white/25'
@@ -33,6 +35,8 @@ interface EnginesSettingsSectionProps {
   document: DashboardDocument | null
   readOnly: boolean
   save: (document: DashboardDocument) => Promise<SaveOutcome['status']>
+  /** The dialog's close guard reads this pane's pending changes through it. */
+  onReport?: SettingsPaneReporter
 }
 
 /** One engine endpoint the dialog can hold a key for: every engine the backend
@@ -95,6 +99,7 @@ export function EnginesSettingsSection({
   document,
   readOnly,
   save,
+  onReport,
 }: EnginesSettingsSectionProps) {
   const snapshot = useLatestSnapshot()
   // Typed keys, by endpoint. A stored key is never in here: the operator cannot
@@ -221,9 +226,9 @@ export function EnginesSettingsSection({
     setTests((prev) => ({ ...prev, [endpoint]: result }))
   }
 
-  const handleSave = async () => {
-    if (!document) return
-    setSaveState('saving')
+  /** What this pane's edits turn the document into: what the pane's own Save
+   *  sends, and what the dialog merges when several panes are dirty at once. */
+  const collect = (base: DashboardDocument): DashboardDocument => {
     const endpoints = rows
       .filter((row) => !dropped.includes(row.endpoint))
       .map((row) => {
@@ -242,11 +247,71 @@ export function EnginesSettingsSection({
       // and a filter on the key alone would drop it, leaving a save that
       // reported success having adopted nothing.
       .filter((entry) => entry.api_key.length > 0 || entry.engine_type !== undefined)
-    const outcome = await save({
-      ...document,
-      engines: endpoints.length > 0 ? { endpoints } : undefined,
-    })
+    return { ...base, engines: endpoints.length > 0 ? { endpoints } : undefined }
+  }
+
+  /** Adoption edits that actually differ from what is stored: re-choosing the
+   *  type that is already there is not a change, and lighting Save for it lies. */
+  const adoptionChanged = useMemo(
+    () =>
+      Object.entries(adoptionEdits).filter(
+        ([endpoint, value]) => value !== (adoptedFromDocument.get(endpoint) ?? null),
+      ),
+    [adoptionEdits, adoptedFromDocument],
+  )
+  const typedKeys = useMemo(
+    () =>
+      Object.entries(drafts)
+        .filter(([, value]) => value.trim().length > 0)
+        .map(([endpoint]) => endpoint),
+    [drafts],
+  )
+  const dirty =
+    typedKeys.length > 0 ||
+    dropped.length > 0 ||
+    manual.length > 0 ||
+    adoptionChanged.length > 0
+
+  useSettingsPaneReport(
+    'engines',
+    {
+      dirty,
+      changes: [
+        ...dropped.map((endpoint) => `Key removed for ${endpoint}`),
+        ...adoptionChanged.map(([endpoint, value]) =>
+          value ? `${endpoint} watched as ${value}` : `${endpoint} no longer watched`,
+        ),
+        ...typedKeys.map((endpoint) => `Key set for ${endpoint}`),
+        // An endpoint typed but given neither half still has to be named, or the
+        // guard would close on a list the operator added and never saved.
+        ...manual
+          .filter(
+            (endpoint) =>
+              !dropped.includes(endpoint) &&
+              !typedKeys.includes(endpoint) &&
+              !(endpoint in adoptionEdits),
+          )
+          .map((endpoint) => `${endpoint} added to the list`),
+      ],
+      patch: collect,
+    },
+    onReport,
+  )
+
+  const handleSave = async () => {
+    if (!document) return
+    setSaveState('saving')
+    const outcome = await save(collect(document))
     setSaveState(outcome === 'saved' ? 'saved' : 'failed')
+    // The stored document now holds what was just written, so the session's
+    // edits are the baseline again. Leaving them in place would keep Save lit
+    // on a pane with nothing left to save.
+    if (outcome === 'saved') {
+      setDrafts({})
+      setDropped([])
+      setManual([])
+      setAdoptionEdits({})
+    }
   }
 
   return (
@@ -343,8 +408,10 @@ export function EnginesSettingsSection({
                     value={draft}
                     onChange={(e) => {
                       // A verdict belongs to the key that earned it: leaving a
-                      // green line beside an edited field would be a lie.
+                      // green line beside an edited field would be a lie. And an
+                      // edit makes the last "Saved" stale, so it goes too.
                       setDrafts((prev) => ({ ...prev, [row.endpoint]: e.target.value }))
+                      setSaveState('idle')
                       setTests((prev) => {
                         if (!(row.endpoint in prev)) return prev
                         const next = { ...prev }
@@ -379,6 +446,7 @@ export function EnginesSettingsSection({
                       className="shrink-0 rounded-md px-1.5 py-1 text-[11px] text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-300"
                       onClick={() => {
                         setDropped((prev) => (prev.includes(row.endpoint) ? prev : [...prev, row.endpoint]))
+                        setSaveState('idle')
                         setDrafts((prev) => {
                           const next = { ...prev }
                           delete next[row.endpoint]
@@ -416,6 +484,7 @@ export function EnginesSettingsSection({
                         ...prev,
                         [row.endpoint]: next === '' ? null : (next as EngineType),
                       }))
+                      setSaveState('idle')
                     }}
                   >
                     <option value="">not monitored — key only</option>
@@ -471,13 +540,6 @@ export function EnginesSettingsSection({
         </div>
       )}
 
-      <div className="flex items-center gap-2">
-        <Button size="sm" onClick={handleSave} disabled={saveState === 'saving' || readOnly}>
-          {saveState === 'saved' ? 'Saved' : 'Save'}
-        </Button>
-        {saveState === 'failed' && <span className="text-xs text-red-400">Save failed</span>}
-      </div>
-
       {/* Detection lists engines it could see; this is the other half — an
           endpoint to hold a key for before (or without) it being detected. */}
       <form
@@ -488,6 +550,7 @@ export function EnginesSettingsSection({
           if (problem || !endpoint) return
           setManual((prev) => (prev.includes(endpoint) ? prev : [...prev, endpoint]))
           setEndpointDraft('')
+          setSaveState('idle')
         }}
       >
         <div className="flex items-center gap-2">
@@ -513,6 +576,13 @@ export function EnginesSettingsSection({
           <p className="text-[11px] text-yellow-400">{typedEndpoint(endpointDraft).problem}</p>
         )}
       </form>
+
+      <SettingsSaveBar
+        dirty={dirty}
+        state={saveState}
+        readOnly={readOnly}
+        onSave={() => void handleSave()}
+      />
     </section>
   )
 }

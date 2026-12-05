@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button } from '@/components/ui/button'
+import { SettingsSaveBar } from '@/components/SettingsSaveBar'
+import { useSettingsPaneReport, type SettingsPaneReporter } from '@/components/settingsPane'
 import { useExportStatus } from '@/hooks/useExportStatus'
 import { formatBytes } from '@/lib/format'
 import {
@@ -23,6 +24,24 @@ interface LoggingSettingsSectionProps {
   document: DashboardDocument | null
   readOnly: boolean
   save: (document: DashboardDocument) => Promise<SaveOutcome['status']>
+  /** The dialog's close guard reads this pane's pending changes through it. */
+  onReport?: SettingsPaneReporter
+}
+
+/** The three fields this pane writes, as one value, so "is anything changed?"
+ *  is one comparison and the baseline can be stored after a save. */
+interface SinkFields {
+  eventsFile: boolean
+  metricsStore: boolean
+  retentionHours: string
+}
+
+function fieldsFromDocument(document: DashboardDocument | null): SinkFields {
+  return {
+    eventsFile: document?.logging?.events_file ?? false,
+    metricsStore: document?.logging?.metrics_store ?? false,
+    retentionHours: String(document?.logging?.retention_hours ?? DASHBOARD_DEFAULTS.retentionHours),
+  }
 }
 
 /**
@@ -38,6 +57,7 @@ export function LoggingSettingsSection({
   document,
   readOnly,
   save,
+  onReport,
 }: LoggingSettingsSectionProps) {
   const [eventsFile, setEventsFile] = useState(document?.logging?.events_file ?? false)
   const [metricsStore, setMetricsStore] = useState(document?.logging?.metrics_store ?? false)
@@ -45,6 +65,10 @@ export function LoggingSettingsSection({
     String(document?.logging?.retention_hours ?? DASHBOARD_DEFAULTS.retentionHours),
   )
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'failed'>('idle')
+  // What the fields held the last time they matched the host — the document on
+  // open, or what this pane just wrote. See the HEC pane for why this is not
+  // read straight off the document.
+  const [baseline, setBaseline] = useState<SinkFields>(() => fieldsFromDocument(document))
 
   // Re-seed only on the closed→open transition, for the reason documented on
   // the HEC pane: this component outlives the popup, so a mount-time seed would
@@ -58,6 +82,7 @@ export function LoggingSettingsSection({
     setMetricsStore(document?.logging?.metrics_store ?? false)
     setRetentionHours(String(document?.logging?.retention_hours ?? DASHBOARD_DEFAULTS.retentionHours))
     setSaveState('idle')
+    setBaseline(fieldsFromDocument(document))
   }, [open, document])
 
   // 5 s while the dialog is open, like the HEC pane: this is the screen an
@@ -66,18 +91,55 @@ export function LoggingSettingsSection({
   const local = status?.local
   const error = localErrorCopy(local?.error ?? null)
 
+  /** What this pane's edits turn the document into — what Save sends, and what
+   *  the dialog merges when several panes are dirty at once. */
+  const collect = (base: DashboardDocument): DashboardDocument => ({
+    ...base,
+    logging: {
+      events_file: eventsFile,
+      metrics_store: metricsStore,
+      retention_hours: clampRetentionHours(Number(retentionHours)),
+    },
+  })
+
+  const changedFields = [
+    eventsFile !== baseline.eventsFile && 'event file',
+    metricsStore !== baseline.metricsStore && 'metric history',
+    retentionHours !== baseline.retentionHours && 'retention',
+  ].filter((field): field is string => field !== false)
+  const dirty = changedFields.length > 0
+
+  useSettingsPaneReport(
+    'logging',
+    {
+      dirty,
+      changes: dirty
+        ? [
+            `Local logging: ${changedFields.join(', ')} (${eventsFile ? 'events on' : 'events off'}, ${
+              metricsStore ? 'history on' : 'history off'
+            }, ${retentionHours} h)`,
+          ]
+        : [],
+      patch: collect,
+    },
+    onReport,
+  )
+
   const handleSave = async () => {
     if (!document) return
     setSaveState('saving')
-    const outcome = await save({
-      ...document,
-      logging: {
-        events_file: eventsFile,
-        metrics_store: metricsStore,
-        retention_hours: clampRetentionHours(Number(retentionHours)),
-      },
-    })
+    const outcome = await save(collect(document))
     setSaveState(outcome === 'saved' ? 'saved' : 'failed')
+    if (outcome === 'saved') {
+      // The clamped age is what landed on disk, so show and remember that.
+      const saved: SinkFields = {
+        eventsFile,
+        metricsStore,
+        retentionHours: String(clampRetentionHours(Number(retentionHours))),
+      }
+      setRetentionHours(saved.retentionHours)
+      setBaseline(saved)
+    }
   }
 
   return (
@@ -101,7 +163,10 @@ export function LoggingSettingsSection({
             type="checkbox"
             className={CHECK_CLASS}
             checked={eventsFile}
-            onChange={(e) => setEventsFile(e.target.checked)}
+            onChange={(e) => {
+              setEventsFile(e.target.checked)
+              setSaveState('idle')
+            }}
           />
           <span>
             Write events to a local file
@@ -118,7 +183,10 @@ export function LoggingSettingsSection({
             type="checkbox"
             className={CHECK_CLASS}
             checked={metricsStore}
-            onChange={(e) => setMetricsStore(e.target.checked)}
+            onChange={(e) => {
+              setMetricsStore(e.target.checked)
+              setSaveState('idle')
+            }}
           />
           <span>
             Store metric history
@@ -137,7 +205,10 @@ export function LoggingSettingsSection({
             min={RETENTION_HOURS_MIN}
             max={RETENTION_HOURS_MAX}
             value={retentionHours}
-            onChange={(e) => setRetentionHours(e.target.value)}
+            onChange={(e) => {
+              setRetentionHours(e.target.value)
+              setSaveState('idle')
+            }}
             onBlur={() => setRetentionHours(String(clampRetentionHours(Number(retentionHours))))}
           />
           <span className="text-[11px] text-zinc-500">
@@ -147,12 +218,12 @@ export function LoggingSettingsSection({
         </label>
       </div>
 
-      <div className="flex items-center gap-2">
-        <Button size="sm" onClick={handleSave} disabled={saveState === 'saving' || readOnly}>
-          {saveState === 'saved' ? 'Saved' : 'Save'}
-        </Button>
-        {saveState === 'failed' && <span className="text-xs text-red-400">Save failed</span>}
-      </div>
+      <SettingsSaveBar
+        dirty={dirty}
+        state={saveState}
+        readOnly={readOnly}
+        onSave={() => void handleSave()}
+      />
 
       <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-zinc-500">
         <div className="flex justify-between gap-2">

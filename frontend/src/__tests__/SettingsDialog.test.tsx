@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { SettingsDialog } from '@/components/SettingsDialog'
 import type { DashboardDocument } from '@/lib/dashboard/schema'
@@ -56,13 +56,18 @@ describe('SettingsDialog', () => {
   it('shows the engines pane by default and switches to export on demand', async () => {
     renderDialog()
     expect(screen.getByRole('heading', { name: 'Engines', level: 2 })).toBeInTheDocument()
-    expect(screen.queryByText(/HEC token/i)).not.toBeInTheDocument()
+    // Every pane stays mounted — that is what keeps a draft alive across a tab
+    // switch — so "not here" has to be asked of the accessible tree: the hidden
+    // ones are marked as such, while a plain text query still finds them.
+    expect(
+      screen.queryByRole('heading', { name: 'Export to Splunk', level: 2 }),
+    ).not.toBeInTheDocument()
 
-    // The nav item's accessible name now carries the live status beside the
-    // label ("Splunk HEC on"), which is what the nav is for — so match the label
-    // rather than the whole name.
-    await userEvent.click(screen.getByRole('button', { name: /^Splunk HEC/ }))
-    expect(screen.getByLabelText(/HEC URL/i)).toBeInTheDocument()
+    // The tab's accessible name now carries the status dot's label beside the
+    // section name ("Splunk HEC"), which is what the strip is for — so match the
+    // label rather than the whole name.
+    await userEvent.click(screen.getByRole('tab', { name: /^Splunk HEC/ }))
+    expect(screen.getByRole('textbox', { name: /HEC URL/i })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Engines', level: 2 })).not.toBeInTheDocument()
   })
 
@@ -72,7 +77,7 @@ describe('SettingsDialog', () => {
     } as unknown as MetricsSnapshot
 
     renderDialog()
-    await userEvent.click(screen.getByRole('button', { name: /^Engines/ }))
+    await userEvent.click(screen.getByRole('tab', { name: /^Engines/ }))
     expect(screen.getByText('Read from the engine’s own configuration')).toBeInTheDocument()
   })
 
@@ -100,10 +105,20 @@ describe('SettingsDialog', () => {
     })
 
     expect(screen.getByPlaceholderText('…-abc')).toBeInTheDocument()
+    // The pane is clean on open, so the save is earned by adopting the endpoint;
+    // what is on trial is that the untouched key travels back as its mask.
+    await userEvent.selectOptions(
+      screen.getByLabelText(/Monitor http:\/\/127.0.0.1:18500 as/),
+      screen.getByRole('option', { name: 'Strata' }),
+    )
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({
-        engines: { endpoints: [{ endpoint: 'http://127.0.0.1:18500', api_key: '…-abc' }] },
+        engines: {
+          endpoints: [
+            { endpoint: 'http://127.0.0.1:18500', api_key: '…-abc', engine_type: 'Strata' },
+          ],
+        },
       }),
     )
   })
@@ -147,6 +162,10 @@ describe('SettingsDialog', () => {
     })
 
     expect(screen.getByText('http://10.0.0.9:8000')).toBeInTheDocument()
+    await userEvent.type(
+      screen.getByLabelText(/API key for http:\/\/10.0.0.9:8000/i),
+      'k-replacement',
+    )
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(save).toHaveBeenCalled())
   })
@@ -163,19 +182,24 @@ describe('SettingsDialog', () => {
     expect(onOpenChange.mock.calls[0]?.[0]).toBe(false)
   })
 
-  it('says on the nav which section is unhappy before it is opened', () => {
+  it('says on the tab strip which section is unhappy before it is opened', () => {
     // One running engine starved of a key: the amber has to be readable in the
-    // nav, or the operator opens every pane to find the one broken thing.
+    // strip, or the operator opens every pane to find the one broken thing.
     snapshot.current = { engines: [engine()] } as unknown as MetricsSnapshot
     renderDialog()
 
     expect(screen.getByText('1/1 running, 1 needs a key')).toBeInTheDocument()
-    // Two sections report their status from the server (HEC and discovery), so
-    // both read "checking…" until the first poll lands; only local logging is
-    // answerable from the document and says "off" on the first paint.
-    expect(screen.getAllByText('checking…')).toHaveLength(2)
-    expect(screen.getAllByText('off')).toHaveLength(1)
-    expect(screen.getByRole('button', { name: /^Engines/ })).toHaveAttribute('aria-current', 'true')
+    // The strip shows the active tab's detail rather than all four, so the line
+    // under it is the Engines one; the other sections report through their dot
+    // until their own tab is opened.
+    expect(screen.getByRole('tab', { name: /^Engines/ })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    expect(screen.getByRole('tab', { name: /LAN discovery/ })).toHaveAttribute(
+      'aria-selected',
+      'false',
+    )
   })
 
   it('counts a monitored endpoint that has never answered, rather than showing none detected', () => {
@@ -189,5 +213,102 @@ describe('SettingsDialog', () => {
     })
 
     expect(screen.getByText('1 monitored, none answering')).toBeInTheDocument()
+  })
+})
+
+describe('saving one pane at a time', () => {
+  it('keeps Save inert until the pane holds a change, then confirms the write', async () => {
+    snapshot.current = { engines: [engine()] } as unknown as MetricsSnapshot
+    const { save } = renderDialog()
+
+    // Scoped to the visible panel: the hidden panes are mounted too, and a bare
+    // text query reads through them.
+    const pane = () => within(screen.getByRole('tabpanel'))
+    const saveButton = screen.getByRole('button', { name: 'Save' })
+    expect(saveButton).toBeDisabled()
+    expect(pane().getByText('Nothing to save')).toBeInTheDocument()
+
+    await userEvent.type(screen.getByLabelText(/API key for http:\/\/127.0.0.1:18500/i), 'k-123456')
+    expect(saveButton).toBeEnabled()
+    expect(pane().queryByText('Nothing to save')).not.toBeInTheDocument()
+
+    await userEvent.click(saveButton)
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(await pane().findByText('Saved')).toBeInTheDocument()
+    // The pane now matches the host, so the reason to press Save is gone again —
+    // while the confirmation stays until the next edit, which is the last thing
+    // the operator needs to see go stale.
+    expect(saveButton).toBeDisabled()
+
+    await userEvent.type(screen.getByLabelText(/API key for http:\/\/127.0.0.1:18500/i), 'x')
+    expect(pane().queryByText('Saved')).not.toBeInTheDocument()
+    expect(saveButton).toBeEnabled()
+  })
+
+  it('marks the tab unsaved while its pane holds a change the host does not have', async () => {
+    snapshot.current = { engines: [engine()] } as unknown as MetricsSnapshot
+    renderDialog()
+
+    expect(screen.queryByText('unsaved')).not.toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText(/API key for http:\/\/127.0.0.1:18500/i), 'k-123456')
+    expect(screen.getByRole('tab', { name: /Engines/ })).toHaveTextContent('unsaved')
+  })
+})
+
+describe('closing with unsaved changes', () => {
+  it('stops, names the change, and offers both ways out', async () => {
+    snapshot.current = { engines: [engine()] } as unknown as MetricsSnapshot
+    const onOpenChange = vi.fn()
+    renderDialog({ onOpenChange })
+
+    await userEvent.type(screen.getByLabelText(/API key for http:\/\/127.0.0.1:18500/i), 'k-123456')
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+
+    const guard = screen.getByRole('alertdialog')
+    expect(guard).toHaveTextContent('Discard changes and close?')
+    expect(guard).toHaveTextContent('Engines')
+    expect(guard).toHaveTextContent('Key set for http://127.0.0.1:18500')
+    expect(screen.getByRole('button', { name: 'Save and close' })).toBeInTheDocument()
+    // The X's own request never reached the parent: the guard is the only way out.
+    expect(onOpenChange).not.toHaveBeenCalled()
+  })
+
+  it('discards when the operator says so', async () => {
+    snapshot.current = { engines: [engine()] } as unknown as MetricsSnapshot
+    const onOpenChange = vi.fn()
+    renderDialog({ onOpenChange })
+
+    await userEvent.type(screen.getByLabelText(/API key for http:\/\/127.0.0.1:18500/i), 'k-123456')
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Discard changes and close' }))
+
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('writes every dirty pane in one document and then closes', async () => {
+    snapshot.current = { engines: [engine()] } as unknown as MetricsSnapshot
+    const onOpenChange = vi.fn()
+    const { save } = renderDialog({ onOpenChange })
+
+    await userEvent.type(screen.getByLabelText(/API key for http:\/\/127.0.0.1:18500/i), 'k-123456')
+    await userEvent.click(screen.getByRole('tab', { name: /^Splunk HEC/ }))
+    await userEvent.type(screen.getByLabelText(/HEC URL/i), 'http://splunk:8088')
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+
+    expect(screen.getByRole('tab', { name: /Engines/ })).toHaveTextContent('unsaved')
+    expect(screen.getByRole('tab', { name: /Splunk HEC/ })).toHaveTextContent('unsaved')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Save and close' }))
+
+    // One write for both panes: two saves would each send the document they were
+    // rendered with, and the second would revoke the first.
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0]?.[0]).toEqual(
+      expect.objectContaining({
+        engines: { endpoints: [{ endpoint: 'http://127.0.0.1:18500', api_key: 'k-123456' }] },
+        export: expect.objectContaining({ url: 'http://splunk:8088' }),
+      }),
+    )
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
   })
 })

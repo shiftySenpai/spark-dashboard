@@ -315,11 +315,16 @@ describe('monitoring an endpoint the dashboard cannot detect', () => {
     starved()
     const { save } = renderSection()
 
+    // Save needs a change to save, so give the detected row a key: what is on
+    // trial here is that the adoption column stays empty beside it.
+    await userEvent.type(screen.getByLabelText(FIELD), 'k-1')
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(save).toHaveBeenCalled())
     const sent = save.mock.calls[0][0]
-    expect(sent.engines).toBeUndefined()
+    expect(sent.engines).toEqual({
+      endpoints: [{ endpoint: ENDPOINT, api_key: 'k-1' }],
+    })
     expect(screen.getByLabelText(SELECT(ENDPOINT))).toHaveValue('')
   })
 

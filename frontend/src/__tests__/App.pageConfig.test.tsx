@@ -121,6 +121,10 @@ const pageConfigButton = () => screen.getByRole('button', { name: 'Page config' 
 const configuration = () => screen.getByRole('region', { name: 'Page configuration' })
 const followPanel = () => screen.getByRole('region', { name: 'Decode Throughput' })
 const pinnedPanel = () => screen.getByRole('region', { name: 'Pinned to Alpha' })
+/** The single view's Live tile. Its figure is read inside the tile: the chart's
+ *  own y-axis tick is now the same whole number, so a bare `getByText('120')`
+ *  anywhere in the panel matches both. */
+const liveTile = (panel: HTMLElement) => within(panel).getByRole('group', { name: 'Live' })
 
 beforeEach(() => {
   MockWebSocket.instances = []
@@ -153,7 +157,7 @@ describe('the page configuration control', () => {
     receive(snapshot())
 
     // The page opens on its configured engine — a single figure, not a row.
-    expect(within(followPanel()).getByText('120.0')).toBeInTheDocument()
+    expect(within(liveTile(followPanel())).getByText('120')).toBeInTheDocument()
 
     await userEvent.click(pageConfigButton())
     await userEvent.click(
@@ -174,9 +178,9 @@ describe('the page configuration control', () => {
     // The following panel divides into one row per engine — each engine its own
     // figure under its own name — rather than wearing the combined sum; the
     // pinned panel stays on the engine its label promises.
-    expect(within(followPanel()).getByText('120.0 tok/s')).toBeInTheDocument()
-    expect(within(followPanel()).getByText('640.0 tok/s')).toBeInTheDocument()
-    expect(within(pinnedPanel()).getByText('120.0')).toBeInTheDocument()
+    expect(within(followPanel()).getByText('120 tok/s')).toBeInTheDocument()
+    expect(within(followPanel()).getByText('640 tok/s')).toBeInTheDocument()
+    expect(within(liveTile(pinnedPanel())).getByText('120')).toBeInTheDocument()
   })
 
   it('renders a stored all-models page as the row view from the first paint', async () => {
@@ -188,9 +192,9 @@ describe('the page configuration control', () => {
     await openPage(fetchMock)
     receive(snapshot())
 
-    expect(within(followPanel()).getByText('120.0 tok/s')).toBeInTheDocument()
-    expect(within(followPanel()).getByText('640.0 tok/s')).toBeInTheDocument()
-    expect(within(pinnedPanel()).getByText('120.0')).toBeInTheDocument()
+    expect(within(followPanel()).getByText('120 tok/s')).toBeInTheDocument()
+    expect(within(followPanel()).getByText('640 tok/s')).toBeInTheDocument()
+    expect(within(liveTile(pinnedPanel())).getByText('120')).toBeInTheDocument()
     expect(configurationWrites(fetchMock)).toHaveLength(0)
   })
 
@@ -202,7 +206,7 @@ describe('the page configuration control', () => {
     receive(snapshot())
 
     // The page opens on the configured engine, not the host default.
-    expect(within(followPanel()).getByText('640.0')).toBeInTheDocument()
+    expect(within(liveTile(followPanel())).getByText('640')).toBeInTheDocument()
 
     await userEvent.click(pageConfigButton())
     await userEvent.click(
@@ -214,8 +218,8 @@ describe('the page configuration control', () => {
     expect(JSON.parse(configurationWrites(fetchMock)[0]).pages[0]).not.toHaveProperty('source')
     // Back on the host default: a multi-engine host follows every engine,
     // one row each.
-    expect(within(followPanel()).getByText('120.0 tok/s')).toBeInTheDocument()
-    expect(within(followPanel()).getByText('640.0 tok/s')).toBeInTheDocument()
+    expect(within(followPanel()).getByText('120 tok/s')).toBeInTheDocument()
+    expect(within(followPanel()).getByText('640 tok/s')).toBeInTheDocument()
   })
 
   it('keeps a configured engine that is not on this host on offer, marked', async () => {

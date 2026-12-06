@@ -340,18 +340,18 @@ describe("the engine panels on a grid page", () => {
     receive(makeSnapshot(1000, [makeEngine(ALPHA)]));
 
     const prefill = region("Prefill Throughput");
-    expect(within(prefill).getByText("3000.0")).toBeInTheDocument();
-    expect(within(prefill).getByText("2500.0")).toBeInTheDocument();
+    expect(within(prefill).getByText("3000")).toBeInTheDocument();
+    expect(within(prefill).getByText("2500")).toBeInTheDocument();
     expect(within(prefill).getByText("Processed")).toBeInTheDocument();
 
     const decode = region("Decode Throughput");
-    expect(within(decode).getByText("120.0")).toBeInTheDocument();
+    expect(within(decode).getByText("120")).toBeInTheDocument();
     expect(within(decode).getByText("Generated")).toBeInTheDocument();
 
     const latency = region("Latency");
     expect(within(latency).getByText("210")).toBeInTheDocument();
-    expect(within(latency).getByText("4.20")).toBeInTheDocument();
-    expect(within(latency).getByText("6.5")).toBeInTheDocument();
+    expect(within(latency).getByText("4")).toBeInTheDocument();
+    expect(within(latency).getByText("7")).toBeInTheDocument();
 
     const requests = region("Requests");
     expect(within(requests).getByText("3")).toBeInTheDocument();
@@ -365,8 +365,8 @@ describe("the engine panels on a grid page", () => {
     expect(within(goodput).getByText("Combined")).toBeInTheDocument();
     // Combined is the worst of the three dimensions, so it reads as E2E's own
     // figure — the same number twice, deliberately.
-    expect(within(goodput).getAllByText("97.0")).toHaveLength(2);
-    expect(within(goodput).getByText("99.0")).toBeInTheDocument();
+    expect(within(goodput).getAllByText("97")).toHaveLength(2);
+    expect(within(goodput).getByText("99")).toBeInTheDocument();
     expect(within(goodput).getByText("TTFT ≤ 500ms")).toBeInTheDocument();
     expect(within(goodput).getByText("E2E ≤ 5s")).toBeInTheDocument();
 
@@ -645,7 +645,7 @@ describe("the engine panels on a grid page", () => {
 
     const all = region("All Engines");
     // Throughput and counts sum: concurrent workers compose additively.
-    expect(within(all).getByText("760.0")).toBeInTheDocument();
+    expect(within(all).getByText("760")).toBeInTheDocument();
     expect(within(all).getByText("7")).toBeInTheDocument(); // active: 3 + 4
     expect(within(all).getByText("3")).toBeInTheDocument(); // queued: 1 + 2
     // Both engines are running, and each provider is named once with its count.
@@ -793,14 +793,14 @@ describe("the engine panels on a grid page", () => {
     // Both engines are on screen at once, each panel showing its own — value
     // and chart series, so no panel is reading the other engine's history.
     const alpha = region("Alpha decode");
-    expect(within(alpha).getByText("120.0")).toBeInTheDocument();
+    expect(within(alpha).getByText("120")).toBeInTheDocument();
     expect(within(alpha).getByTestId("chart-series-Live")).toHaveAttribute(
       "data-values",
       "120",
     );
 
     const beta = region("Beta decode");
-    expect(within(beta).getByText("640.0")).toBeInTheDocument();
+    expect(within(beta).getByText("640")).toBeInTheDocument();
     expect(within(beta).getByTestId("chart-series-Live")).toHaveAttribute(
       "data-values",
       "640",
@@ -966,7 +966,7 @@ describe("the engine panels on a grid page", () => {
     receive(makeSnapshot(1000, [makeEngine(ALPHA)]));
     expect(screen.queryByText("Waiting for metrics")).not.toBeInTheDocument();
     expect(
-      within(region("Decode Throughput")).getByText("120.0"),
+      within(region("Decode Throughput")).getByText("120"),
     ).toBeInTheDocument();
   });
 });
@@ -1152,7 +1152,7 @@ describe("an engine that does not report a panel’s metric group", () => {
     const latency = region("Latency");
     // The means are all there, under their plain names in the average mode…
     expect(within(tile(latency, "TTFT")).getByText("210")).toBeInTheDocument();
-    expect(within(tile(latency, "E2E")).getByText("4.20")).toBeInTheDocument();
+    expect(within(tile(latency, "E2E")).getByText("4")).toBeInTheDocument();
     expect(within(tile(latency, "ITL")).getByText("9")).toBeInTheDocument();
     // …while queue time and the batch size keep their slots and say they are
     // not reported, rather than being dashed or left out.
@@ -1212,7 +1212,7 @@ describe("an engine that does not report a panel’s metric group", () => {
     ).toHaveAttribute("data-values", "210");
     // Queue time and batch size are reported here, and read as they always have.
     expect(within(latency).getByText("Queue")).toBeInTheDocument();
-    expect(within(latency).getByText("6.5")).toBeInTheDocument();
+    expect(within(latency).getByText("7")).toBeInTheDocument();
   });
 
   it("keeps percentile headings on an engine that reports percentiles", async () => {
@@ -1266,7 +1266,7 @@ describe("an engine that does not report a panel’s metric group", () => {
       ),
     ).toBeInTheDocument();
     // Not the backend's goodput figures, which this snapshot still carries.
-    expect(within(goodput).queryByText("97.0")).not.toBeInTheDocument();
+    expect(within(goodput).queryByText("97")).not.toBeInTheDocument();
   });
 
   it("keeps the slots of the cache half the engine does not report, and says so", async () => {
@@ -1351,12 +1351,12 @@ describe("an engine that does not report a panel’s metric group", () => {
     expect(screen.queryByText(/does not report/)).not.toBeInTheDocument();
     expect(screen.queryByText("not reported")).not.toBeInTheDocument();
     expect(
-      within(region("Decode Throughput")).getByText("120.0"),
+      within(region("Decode Throughput")).getByText("120"),
     ).toBeInTheDocument();
     expect(within(region("Latency")).getByText("Queue")).toBeInTheDocument();
-    expect(within(region("Latency")).getByText("6.5")).toBeInTheDocument();
+    expect(within(region("Latency")).getByText("7")).toBeInTheDocument();
     expect(within(region("Cache")).getByText("42")).toBeInTheDocument();
-    expect(within(region("SLO Goodput")).getByText("99.0")).toBeInTheDocument();
+    expect(within(region("SLO Goodput")).getByText("99")).toBeInTheDocument();
     // Speculative decoding is reported, and this engine is not configured for
     // it — which the panel says exactly as it did before groups existed.
     expect(
@@ -1388,7 +1388,7 @@ describe("a tile whose metric group is not reported", () => {
 
     const latency = region("Latency");
     expect(within(tile(latency, "TTFT")).getByText("210")).toBeInTheDocument();
-    expect(within(tile(latency, "E2E")).getByText("4.20")).toBeInTheDocument();
+    expect(within(tile(latency, "E2E")).getByText("4")).toBeInTheDocument();
     expect(within(tile(latency, "ITL")).getByText("9")).toBeInTheDocument();
     expect(within(tile(latency, "Queue")).getByText("12")).toBeInTheDocument();
     expect(
@@ -1407,8 +1407,8 @@ describe("a tile whose metric group is not reported", () => {
 
     // Per-request decode throughput is derived from TPOT; prefill's from TTFT.
     const decode = region("Decode Throughput");
-    expect(within(tile(decode, "Live")).getByText("120.0")).toBeInTheDocument();
-    expect(within(tile(decode, "Avg")).getByText("100.0")).toBeInTheDocument();
+    expect(within(tile(decode, "Live")).getByText("120")).toBeInTheDocument();
+    expect(within(tile(decode, "Avg")).getByText("100")).toBeInTheDocument();
     expect(
       within(tile(decode, "Per-Req Avg")).getByText("not reported"),
     ).toBeInTheDocument();
@@ -1418,7 +1418,7 @@ describe("a tile whose metric group is not reported", () => {
     expect(within(decode).getByTestId("chart-series-Live")).toBeInTheDocument();
     const prefill = region("Prefill Throughput");
     expect(
-      within(tile(prefill, "Per-Req Avg")).getByText("800.0"),
+      within(tile(prefill, "Per-Req Avg")).getByText("800"),
     ).toBeInTheDocument();
     expect(
       within(prefill).getByTestId("chart-series-Per-req"),
@@ -1439,16 +1439,16 @@ describe("a tile whose metric group is not reported", () => {
 
     const goodput = region("SLO Goodput");
     expect(
-      within(tile(goodput, "TTFT ≤ 500ms")).getByText("99.0"),
+      within(tile(goodput, "TTFT ≤ 500ms")).getByText("99"),
     ).toBeInTheDocument();
     expect(
-      within(tile(goodput, "ITL ≤ 50ms")).getByText("98.0"),
+      within(tile(goodput, "ITL ≤ 50ms")).getByText("98"),
     ).toBeInTheDocument();
     expect(
-      within(tile(goodput, "E2E ≤ 5s")).getByText("97.0"),
+      within(tile(goodput, "E2E ≤ 5s")).getByText("97"),
     ).toBeInTheDocument();
     expect(
-      within(tile(goodput, "Combined")).getByText("97.0"),
+      within(tile(goodput, "Combined")).getByText("97"),
     ).toBeInTheDocument();
     expect(
       within(tile(goodput, "TPOT ≤ 50ms")).getByText("not reported"),
@@ -1507,8 +1507,8 @@ describe("a tile whose metric group is not reported", () => {
       ).not.toBeInTheDocument();
 
       for (const [title, live] of [
-        ["Prefill Throughput", "3000.0"],
-        ["Decode Throughput", "120.0"],
+        ["Prefill Throughput", "3000"],
+        ["Decode Throughput", "120"],
       ]) {
         const throughput = region(title);
         expect(
@@ -1547,7 +1547,7 @@ describe("a tile whose metric group is not reported", () => {
 
       // No stand-in for what it has no counter for: the vLLM fixture's TTFT,
       // end-to-end latency, total and percentiles appear nowhere on the page.
-      for (const stand of ["210", "4.20", "900", "400"]) {
+      for (const stand of ["210", "4", "900", "400"]) {
         expect(screen.queryByText(stand), stand).not.toBeInTheDocument();
       }
       expect(
@@ -1632,7 +1632,7 @@ describe("a tile whose metric group is not reported", () => {
     expect(within(tpot).queryByText("8")).not.toBeInTheDocument();
     const perRequest = tile(region("Decode Throughput"), "Per-Req Avg");
     expect(within(perRequest).getByText("not reported")).toBeInTheDocument();
-    expect(within(perRequest).queryByText("40.0")).not.toBeInTheDocument();
+    expect(within(perRequest).queryByText("40")).not.toBeInTheDocument();
     // Not hidden as a reported zero would be: the engine has no such counter.
     expect(
       within(tile(region("Requests"), "Preempt")).getByText("not reported"),
@@ -1696,11 +1696,11 @@ describe("a tile whose metric group is not reported", () => {
 
     const goodput = region("SLO Goodput");
     expect(
-      within(tile(goodput, "TTFT ≤ 500ms")).getByText("99.0"),
+      within(tile(goodput, "TTFT ≤ 500ms")).getByText("99"),
     ).toBeInTheDocument();
     // The combined figure is the worst of the latencies that are reported.
     expect(
-      within(tile(goodput, "Combined")).getByText("99.0"),
+      within(tile(goodput, "Combined")).getByText("99"),
     ).toBeInTheDocument();
     for (const name of ["ITL ≤ 50ms", "E2E ≤ 5s", "TPOT ≤ 50ms"]) {
       expect(
@@ -1717,7 +1717,7 @@ describe("a tile whose metric group is not reported", () => {
 
     const goodput = region("SLO Goodput");
     expect(
-      within(tile(goodput, "TPOT ≤ 50ms")).getByText("96.0"),
+      within(tile(goodput, "TPOT ≤ 50ms")).getByText("96"),
     ).toBeInTheDocument();
     const combined = tile(goodput, "Combined");
     expect(within(combined).getByText("not reported")).toBeInTheDocument();
@@ -1780,8 +1780,8 @@ describe.skip("all models on engines that report different groups", () => {
     );
 
     const decode = region("Decode Throughput");
-    expect(within(decode).getByText("120.0")).toBeInTheDocument();
-    expect(within(decode).queryByText("760.0")).not.toBeInTheDocument();
+    expect(within(decode).getByText("120")).toBeInTheDocument();
+    expect(within(decode).queryByText("760")).not.toBeInTheDocument();
     // Still the aggregate's own name, and still every engine serving…
     expect(within(decode).getByText("All models")).toBeInTheDocument();
     expect(within(decode).getByText("2 of 2 serving")).toBeInTheDocument();
@@ -1802,7 +1802,7 @@ describe.skip("all models on engines that report different groups", () => {
     );
 
     const decode = region("Decode Throughput");
-    expect(within(decode).getByText("120.0")).toBeInTheDocument();
+    expect(within(decode).getByText("120")).toBeInTheDocument();
     expect(within(decode).getByText("2 of 2 serving")).toBeInTheDocument();
     expect(within(decode).getByText("1 of 2 engines")).toBeInTheDocument();
   });
@@ -1817,7 +1817,7 @@ describe.skip("all models on engines that report different groups", () => {
     );
 
     const decode = region("Decode Throughput");
-    expect(within(decode).getByText("120.0")).toBeInTheDocument();
+    expect(within(decode).getByText("120")).toBeInTheDocument();
     expect(within(decode).getByText("2 of 2 serving")).toBeInTheDocument();
     expect(within(decode).getByText("1 of 2 engines")).toBeInTheDocument();
   });
@@ -1833,7 +1833,7 @@ describe.skip("all models on engines that report different groups", () => {
     ]);
 
     const decode = region("Decode Throughput");
-    expect(within(decode).getByText("760.0")).toBeInTheDocument();
+    expect(within(decode).getByText("760")).toBeInTheDocument();
     expect(within(decode).getByText("2 of 2 serving")).toBeInTheDocument();
     expect(
       within(decode).getByTitle("All models — 2 of 2 serving"),
@@ -2072,7 +2072,7 @@ describe("the inference-request timeline", () => {
     expect(within(timeline).getByText("Requests")).toBeInTheDocument();
     expect(within(timeline).getByText("4")).toBeInTheDocument();
     // Medians, not means: the cold start at 1 tok/s would drag a mean to 90.
-    expect(within(timeline).getByText("110.0")).toBeInTheDocument();
+    expect(within(timeline).getByText("110")).toBeInTheDocument();
     expect(within(timeline).getByText("350")).toBeInTheDocument();
 
     // One row per request, newest first — the only place in the dashboard the
@@ -2080,10 +2080,10 @@ describe("the inference-request timeline", () => {
     const rows = requestRows("Inference Requests");
     expect(rows).toHaveLength(4);
     expect(rows.map((row) => row.textContent)).toEqual([
-      "100.0",
-      "120.0",
-      "140.0",
-      "1.0",
+      "100",
+      "120",
+      "140",
+      "1",
     ]);
 
     expect(
@@ -2129,11 +2129,11 @@ describe("the inference-request timeline", () => {
     expect(within(region("Alpha timeline")).getByText("5")).toBeInTheDocument();
     expect(
       requestRows("Alpha timeline").map((row) => row.textContent),
-    ).toContain("7.0");
+    ).toContain("7");
     // The pinned panel is still only the engine it names.
     expect(within(region("Beta timeline")).getByText("1")).toBeInTheDocument();
     expect(requestRows("Beta timeline").map((row) => row.textContent)).toEqual([
-      "7.0",
+      "7",
     ]);
   });
 
@@ -2231,8 +2231,8 @@ describe("engine panels on a page configured for all models", () => {
     expect(within(panel).getByText("vLLM")).toBeInTheDocument();
     expect(within(panel).getByText("llama.cpp")).toBeInTheDocument();
     // The rows carry the latest snapshot's figures...
-    expect(within(panel).getByText("140.0 tok/s")).toBeInTheDocument();
-    expect(within(panel).getByText("75.0 tok/s")).toBeInTheDocument();
+    expect(within(panel).getByText("140 tok/s")).toBeInTheDocument();
+    expect(within(panel).getByText("75 tok/s")).toBeInTheDocument();
     // ...and the single view's tiles ride under each headline, at full size
     // and per engine: the live figure beside its lifetime total, then the
     // average and the per-request average. Value and unit wear separate
@@ -2241,10 +2241,10 @@ describe("engine panels on a page configured for all models", () => {
     expect(within(panel).getAllByText("Generated")).toHaveLength(2);
     expect(within(panel).getAllByText("Avg")).toHaveLength(2);
     expect(within(panel).getAllByText("Per-Req Avg")).toHaveLength(2);
-    expect(within(panel).getAllByText("140.0")).toHaveLength(1);
-    expect(within(panel).getAllByText("75.0")).toHaveLength(1);
-    expect(within(panel).getAllByText("100.0")).toHaveLength(2);
-    expect(within(panel).getAllByText("40.0")).toHaveLength(2);
+    expect(within(panel).getAllByText("140")).toHaveLength(1);
+    expect(within(panel).getAllByText("75")).toHaveLength(1);
+    expect(within(panel).getAllByText("100")).toHaveLength(2);
+    expect(within(panel).getAllByText("40")).toHaveLength(2);
     expect(within(panel).getAllByText("500K")).toHaveLength(2);
     // Each row trends its own engine's live line, not the other engine's.
     const values = within(panel)
@@ -2298,7 +2298,7 @@ describe("engine panels on a page configured for all models", () => {
     expect(within(prefill).getAllByText("Avg")).toHaveLength(2);
     expect(within(prefill).getAllByText("Per-Req Avg")).toHaveLength(2);
     expect(within(prefill).getAllByText("1M")).toHaveLength(2);
-    expect(within(prefill).getAllByText("3000.0")).toHaveLength(2);
+    expect(within(prefill).getAllByText("3000")).toHaveLength(2);
   });
 
   it("says why a row has no numbers instead of charting nothing", async () => {
@@ -2502,8 +2502,8 @@ describe("engine panels on an unconfigured page of a multi-engine host", () => {
     const panel = region("Decode Throughput");
     expect(within(panel).getByText("Qwen3-8B")).toBeInTheDocument();
     expect(within(panel).getByText("Llama-3-8B")).toBeInTheDocument();
-    expect(within(panel).getByText("120.0 tok/s")).toBeInTheDocument();
-    expect(within(panel).getByText("70.0 tok/s")).toBeInTheDocument();
+    expect(within(panel).getByText("120 tok/s")).toBeInTheDocument();
+    expect(within(panel).getByText("70 tok/s")).toBeInTheDocument();
     expect(within(panel).getAllByTestId("chart")).toHaveLength(2);
   });
 
@@ -2525,7 +2525,7 @@ describe("engine panels on an unconfigured page of a multi-engine host", () => {
     receive(makeSnapshot(1000, [makeEngine(ALPHA)]));
 
     const panel = region("Decode Throughput");
-    expect(within(panel).getByText("120.0")).toBeInTheDocument();
+    expect(within(panel).getByText("120")).toBeInTheDocument();
     expect(within(panel).getAllByTestId("chart")).toHaveLength(1);
   });
 });
@@ -2716,7 +2716,7 @@ describe("an engine whose metrics endpoint refuses the dashboard’s API key", (
     );
     const decode = region("Decode Throughput");
     expect(within(decode).queryByText(METRICS_REFUSED)).not.toBeInTheDocument();
-    expect(within(decode).getByText("120.0")).toBeInTheDocument();
+    expect(within(decode).getByText("120")).toBeInTheDocument();
   });
 
   it("leaves an engine without the wire field untouched — absent means nothing refused", async () => {
@@ -2778,7 +2778,7 @@ describe("speculative decoding on an engine that reports gauges instead of count
       ),
     ).not.toBeInTheDocument();
     expect(within(panel).getByText("60")).toBeInTheDocument();
-    expect(within(panel).getByText("2.80")).toBeInTheDocument();
+    expect(within(panel).getByText("3")).toBeInTheDocument();
   });
 
   it('keeps a zero vLLM counter reading as "not yet", never as "not configured"', async () => {
@@ -3070,11 +3070,11 @@ describe("the Engine panel on an Ollama engine", () => {
       "Qwen3-8B-GGUF:Q4_K_M",
       "8.2B",
       "Q4_K_M",
-      "6.0 GB (4.0 GB VRAM)",
+      "6 GB (4 GB VRAM)",
     ]) {
       expect(within(qwen).getByText(fact), fact).toBeInTheDocument();
     }
-    for (const fact of ["tinyllama:latest", "1B", "Q4_0", "763.4 MB"]) {
+    for (const fact of ["tinyllama:latest", "1B", "Q4_0", "763 MB"]) {
       expect(within(tinyllama).getByText(fact), fact).toBeInTheDocument();
     }
 
@@ -3101,7 +3101,7 @@ describe("the Engine panel on an Ollama engine", () => {
     const status = region("Engine");
     const rows = loadedRows(status);
     expect(rows).toHaveLength(1);
-    for (const fact of ["tinyllama:latest", "1B", "Q4_0", "763.4 MB"]) {
+    for (const fact of ["tinyllama:latest", "1B", "Q4_0", "763 MB"]) {
       expect(within(rows[0]).getByText(fact), fact).toBeInTheDocument();
     }
     // "llama" is in the name and Meta is not the provider: no mark anywhere.

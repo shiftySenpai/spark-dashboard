@@ -256,9 +256,9 @@ describe('a page configured for all models', () => {
     const decode = region('Decode Throughput')
     // Every engine is a row under its own endpoint, never one figure summed
     // across them.
-    expect(within(decode).getByText('120.0 tok/s')).toBeInTheDocument()
-    expect(within(decode).getByText('640.0 tok/s')).toBeInTheDocument()
-    expect(within(region('Pinned to Alpha')).getByText('120.0')).toBeInTheDocument()
+    expect(within(decode).getByText('120 tok/s')).toBeInTheDocument()
+    expect(within(decode).getByText('640 tok/s')).toBeInTheDocument()
+    expect(within(region('Pinned to Alpha')).getByText('120')).toBeInTheDocument()
   })
 
   it('explains itself on the panels that are per-engine by nature', () => {
@@ -275,7 +275,7 @@ describe('a page configured for all models', () => {
 
     click(`Select ${ALPHA}`)
 
-    expect(within(region('Decode Throughput')).getByText('120.0')).toBeInTheDocument()
+    expect(within(region('Decode Throughput')).getByText('120')).toBeInTheDocument()
   })
 })
 
@@ -285,17 +285,17 @@ describe('the page-level engine selection', () => {
 
     // Nothing chosen: the multi-engine host's default is every engine as its
     // own row — both engines' figures in the same panel.
-    expect(within(region('Decode Throughput')).getByText('120.0 tok/s')).toBeInTheDocument()
-    expect(within(region('Decode Throughput')).getByText('640.0 tok/s')).toBeInTheDocument()
-    expect(within(region('Pinned to Alpha')).getByText('120.0')).toBeInTheDocument()
+    expect(within(region('Decode Throughput')).getByText('120 tok/s')).toBeInTheDocument()
+    expect(within(region('Decode Throughput')).getByText('640 tok/s')).toBeInTheDocument()
+    expect(within(region('Pinned to Alpha')).getByText('120')).toBeInTheDocument()
 
     click(`Select ${BETA}`)
 
     // Both following panels moved to the other engine…
-    expect(within(region('Decode Throughput')).getByText('640.0')).toBeInTheDocument()
+    expect(within(region('Decode Throughput')).getByText('640')).toBeInTheDocument()
     expect(within(region('Requests')).getByText('llama.cpp localhost:8001')).toBeInTheDocument()
     // …and the pinned one stayed on the engine it names.
-    expect(within(region('Pinned to Alpha')).getByText('120.0')).toBeInTheDocument()
+    expect(within(region('Pinned to Alpha')).getByText('120')).toBeInTheDocument()
   })
 })
 
@@ -324,7 +324,7 @@ describe('the automatic engine selection', () => {
         </MetricsStoreProvider>,
       )
 
-      expect(within(region('Decode Throughput')).getByText('640.0')).toBeInTheDocument()
+      expect(within(region('Decode Throughput')).getByText('640')).toBeInTheDocument()
       const writes = fetchMock.mock.calls.filter(
         ([, init]) => init?.method !== undefined,
       )
@@ -362,7 +362,7 @@ describe('a session choice of all models', () => {
     render(<OneEnginePage />)
 
     // The page's own source: Beta.
-    expect(within(region('Decode Throughput')).getByText('640.0')).toBeInTheDocument()
+    expect(within(region('Decode Throughput')).getByText('640')).toBeInTheDocument()
 
     click('Select all models')
 
@@ -370,13 +370,13 @@ describe('a session choice of all models', () => {
     // engine rather than combining them, so both engines' own figures appear
     // where upstream would show one summed figure.
     const decode = region('Decode Throughput')
-    expect(within(decode).getByText('120.0')).toBeInTheDocument()
-    expect(within(decode).getByText('640.0')).toBeInTheDocument()
+    expect(within(decode).getByText('120')).toBeInTheDocument()
+    expect(within(decode).getByText('640')).toBeInTheDocument()
     expect(within(decode).getByText('localhost:8001')).toBeInTheDocument()
-    expect(within(region('Pinned to Alpha')).getByText('120.0')).toBeInTheDocument()
+    expect(within(region('Pinned to Alpha')).getByText('120')).toBeInTheDocument()
 
     // Clearing the choice hands the page back to its source, not to the host.
     click('Clear engine')
-    expect(within(region('Decode Throughput')).getByText('640.0')).toBeInTheDocument()
+    expect(within(region('Decode Throughput')).getByText('640')).toBeInTheDocument()
   })
 })

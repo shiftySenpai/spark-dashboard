@@ -4,7 +4,7 @@ import { LatencyModeControl } from "@/components/engines/LatencyModeControl";
 import { useLatencyMode } from "@/hooks/useLatencyMode";
 import { reportedMetricGroups } from "@/lib/engineMetrics";
 import { computeTrend } from "@/lib/engineStats";
-import { formatDurationMs, formatTtft, fmtVal } from "@/lib/format";
+import { formatDurationMs, formatTtft, fmtVal, whole } from "@/lib/format";
 import {
   pickLatencyValue,
   reportedLatencyStatistics,
@@ -147,7 +147,7 @@ export function EngineLatencyPanel({ panel }: PanelContentProps) {
                 />
                 <MetricTile
                   label="Batch"
-                  value={batch !== null ? batch.toFixed(1) : "--"}
+                  value={batch !== null ? whole(batch) : "--"}
                   unit="/step"
                   trend={computeTrend(series ? series("batchSize") : [])}
                 />
@@ -297,7 +297,7 @@ export function EngineLatencyPanel({ panel }: PanelContentProps) {
           />
           <MetricTile
             label="Batch"
-            value={batchSize !== null ? batchSize.toFixed(1) : "--"}
+            value={batchSize !== null ? whole(batchSize) : "--"}
             unit="/step"
             trend={
               batchReported ? computeTrend(series("batchSize")) : undefined

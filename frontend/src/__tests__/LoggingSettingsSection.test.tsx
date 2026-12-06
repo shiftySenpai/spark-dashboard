@@ -51,7 +51,7 @@ it('reads what the sinks are actually doing from the server, not from the docume
   expect(await screen.findByText('writing history')).toBeInTheDocument()
   // The figures sit in their own text nodes, so each check reads the rendered
   // sentence rather than one node.
-  expect(document.body).toHaveTextContent('1.0 MB of 1.0 GB')
+  expect(document.body).toHaveTextContent('1 MB of 1 GB')
   expect(document.body).toHaveTextContent(/Samples\s*120/)
 })
 

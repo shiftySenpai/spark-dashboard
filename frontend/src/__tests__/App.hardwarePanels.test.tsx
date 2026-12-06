@@ -180,14 +180,14 @@ describe('the hardware panels on a grid page', () => {
 
     // Memory: used share of the pool, split into the product's segments.
     expect(within(region('Memory')).getByText('50')).toBeInTheDocument()
-    expect(within(region('Memory')).getByText('GPU: 24.0 GB')).toBeInTheDocument()
-    expect(within(region('Memory')).getByText('Cache: 8.0 GB')).toBeInTheDocument()
+    expect(within(region('Memory')).getByText('GPU: 24 GB')).toBeInTheDocument()
+    expect(within(region('Memory')).getByText('Cache: 8 GB')).toBeInTheDocument()
 
     // Disk and network: the current rate pairs.
-    expect(within(region('Disk I/O')).getByText('12.0 MB/s')).toBeInTheDocument()
-    expect(within(region('Disk I/O')).getByText('3.5 MB/s')).toBeInTheDocument()
-    expect(within(region('Network')).getByText('900.0 KB/s')).toBeInTheDocument()
-    expect(within(region('Network')).getByText('2.0 MB/s')).toBeInTheDocument()
+    expect(within(region('Disk I/O')).getByText('12 MB/s')).toBeInTheDocument()
+    expect(within(region('Disk I/O')).getByText('4 MB/s')).toBeInTheDocument()
+    expect(within(region('Network')).getByText('900 KB/s')).toBeInTheDocument()
+    expect(within(region('Network')).getByText('2 MB/s')).toBeInTheDocument()
 
     // Every one of the eight is implemented — no slot-keeping placeholders.
     expect(screen.queryByText('This panel is not available yet.')).not.toBeInTheDocument()
@@ -447,7 +447,7 @@ describe('the hardware panels the palette offered before anything rendered them'
     // percentage alone does not say whether the next model fits.
     const vram = region('GPU Memory')
     expect(within(vram).getByText('50')).toBeInTheDocument()
-    expect(within(vram).getByText('24.0 GB / 48.0 GB')).toBeInTheDocument()
+    expect(within(vram).getByText('24 GB / 48 GB')).toBeInTheDocument()
 
     // Fan: the speed as a percentage of its maximum.
     expect(within(region('GPU Fan')).getByText('30')).toBeInTheDocument()
@@ -618,9 +618,9 @@ describe('the GPU PCIe panel', () => {
 
     const pcie = region('GPU PCIe')
     expect(within(pcie).getByText('RX')).toBeInTheDocument()
-    expect(within(pcie).getByText('6.0 MB/s')).toBeInTheDocument()
+    expect(within(pcie).getByText('6 MB/s')).toBeInTheDocument()
     expect(within(pcie).getByText('TX')).toBeInTheDocument()
-    expect(within(pcie).getByText('1.5 MB/s')).toBeInTheDocument()
+    expect(within(pcie).getByText('2 MB/s')).toBeInTheDocument()
     expect(within(pcie).getByText('NVIDIA Alpha 0')).toBeInTheDocument()
 
     // Three lines: each direction as the wire value, plus their sum.
@@ -645,7 +645,7 @@ describe('the GPU PCIe panel', () => {
 
     // The first snapshot must not trip the changed-hook-count trap.
     receive(makeSnapshot(1000))
-    expect(within(region('GPU PCIe')).getByText('6.0 MB/s')).toBeInTheDocument()
+    expect(within(region('GPU PCIe')).getByText('6 MB/s')).toBeInTheDocument()
   })
 
   it('says so rather than drawing zeros on a GPU with no PCIe link', async () => {
@@ -699,14 +699,14 @@ describe('the GPU PCIe panel', () => {
         .getAllByTestId('chart')
         .map((c) => c.getAttribute('data-values')),
     ).toEqual([`${MIB}`, `${3 * MIB}`])
-    expect(within(following).getByText('1.0 MB/s RX · 2.0 MB/s TX')).toBeInTheDocument()
-    expect(within(following).getByText('3.0 MB/s RX · 4.0 MB/s TX')).toBeInTheDocument()
+    expect(within(following).getByText('1 MB/s RX · 2 MB/s TX')).toBeInTheDocument()
+    expect(within(following).getByText('3 MB/s RX · 4 MB/s TX')).toBeInTheDocument()
     expect(within(following).getByText('GPU 0')).toBeInTheDocument()
     expect(within(following).getByText('GPU 1')).toBeInTheDocument()
 
     const pinned = region('Second GPU PCIe')
-    expect(within(pinned).getByText('3.0 MB/s')).toBeInTheDocument()
-    expect(within(pinned).getByText('4.0 MB/s')).toBeInTheDocument()
+    expect(within(pinned).getByText('3 MB/s')).toBeInTheDocument()
+    expect(within(pinned).getByText('4 MB/s')).toBeInTheDocument()
     expect(within(pinned).getByTestId('chart-series-RX')).toHaveAttribute('data-values', `${3 * MIB}`)
     expect(within(pinned).getByTestId('chart-series-TX')).toHaveAttribute('data-values', `${4 * MIB}`)
     expect(within(pinned).getByText('GPU 1')).toBeInTheDocument()

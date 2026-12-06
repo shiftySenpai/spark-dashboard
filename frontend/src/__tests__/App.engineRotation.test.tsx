@@ -150,7 +150,10 @@ function following(): HTMLElement {
 }
 
 function followingShows(value: string) {
-  expect(within(following()).getByText(value)).toBeInTheDocument()
+  // The tile's own text: once the axis rounds the way the tile does, the same
+  // figure appears in the chart's ticks too, so the assertion is pinned to the
+  // tile's <span> — the ticks are <tspan>.
+  expect(within(following()).getByText(value, { selector: 'span' })).toBeInTheDocument()
 }
 
 /** The all-models step, as this fork renders it: a following panel divides
@@ -162,7 +165,9 @@ function followingShowsRows(...values: string[]) {
 
 function pinnedShowsAlpha() {
   expect(
-    within(screen.getByRole('region', { name: 'Pinned to Alpha' })).getByText('120.0'),
+    within(screen.getByRole('region', { name: 'Pinned to Alpha' })).getByText('120', {
+      selector: 'span',
+    }),
   ).toBeInTheDocument()
 }
 
@@ -196,7 +201,7 @@ describe('the engine rotation control', () => {
 
     // Off means off: the page stays on the first running engine.
     elapse(60_000)
-    followingShows('120.0')
+    followingShows('120')
     expect(countdown()).not.toBeInTheDocument()
   })
 
@@ -209,9 +214,9 @@ describe('the engine rotation control', () => {
     receive(snapshot([engine(ALPHA), engine(BETA, { type: 'Stopped' })]))
 
     expect(queryRotation()).not.toBeInTheDocument()
-    followingShows('120.0')
+    followingShows('120')
     elapse(30_000)
-    followingShows('120.0')
+    followingShows('120')
   })
 })
 
@@ -222,7 +227,7 @@ describe('a rotating page', () => {
     receive(snapshot(TWO_ENGINES))
 
     // The page's source: all models, which here means one row per engine.
-    followingShowsRows('120.0', '640.0')
+    followingShowsRows('120', '640')
 
     choose('5000')
 
@@ -233,22 +238,22 @@ describe('a rotating page', () => {
 
     // Nothing moves until the interval is up.
     elapse(4_999)
-    followingShowsRows('120.0', '640.0')
+    followingShowsRows('120', '640')
 
     elapse(1)
-    followingShows('120.0')
+    followingShows('120')
     // The panel names the engine it moved to, so a wall display stays legible.
     expect(within(following()).getByText('vLLM localhost:8000')).toBeInTheDocument()
     pinnedShowsAlpha()
 
     elapse(5_000)
-    followingShows('640.0')
+    followingShows('640')
     expect(within(following()).getByText('vLLM localhost:8001')).toBeInTheDocument()
     pinnedShowsAlpha()
 
     // …and back to all models, which names every engine it divides across.
     elapse(5_000)
-    followingShowsRows('120.0', '640.0')
+    followingShowsRows('120', '640')
     expect(within(following()).getByText('localhost:8000')).toBeInTheDocument()
     expect(within(following()).getByText('localhost:8001')).toBeInTheDocument()
     pinnedShowsAlpha()
@@ -267,17 +272,17 @@ describe('a rotating page', () => {
     })
     await openPage(fetchMock)
     receive(snapshot(TWO_ENGINES))
-    followingShows('120.0')
+    followingShows('120')
 
     choose('3000')
-    followingShows('120.0')
+    followingShows('120')
 
     elapse(3_000)
-    followingShows('640.0')
+    followingShows('640')
     elapse(3_000)
-    followingShowsRows('120.0', '640.0')
+    followingShowsRows('120', '640')
     elapse(3_000)
-    followingShows('120.0')
+    followingShows('120')
   })
 
   it('picks up engines that start or stop on the next step', async () => {
@@ -291,18 +296,18 @@ describe('a rotating page', () => {
     // A third engine starts two seconds in, mid-countdown.
     receive(snapshot([engine(ALPHA), engine(BETA), engine(GAMMA)], 2_000))
     elapse(2_000)
-    followingShows('120.0')
+    followingShows('120')
 
     elapse(8_000)
-    followingShows('640.0')
+    followingShows('640')
     elapse(10_000)
-    followingShows('40.0')
+    followingShows('40')
     elapse(10_000)
-    followingShowsRows('120.0', '640.0', '40.0')
+    followingShowsRows('120', '640', '40')
     elapse(10_000)
-    followingShows('120.0')
+    followingShows('120')
     elapse(10_000)
-    followingShows('640.0')
+    followingShows('640')
 
     // Beta, the engine on screen, stops, and Gamma goes away: one engine is
     // nothing to rotate between, so the control goes, and the page is handed
@@ -311,9 +316,9 @@ describe('a rotating page', () => {
     elapse(2_000)
 
     expect(queryRotation()).not.toBeInTheDocument()
-    followingShows('120.0')
+    followingShows('120')
     elapse(60_000)
-    followingShows('120.0')
+    followingShows('120')
   })
 
   it('returns following panels to the page source when it is turned off', async () => {
@@ -322,20 +327,20 @@ describe('a rotating page', () => {
     })
     await openPage(fetchMock)
     receive(snapshot(TWO_ENGINES))
-    followingShows('640.0')
+    followingShows('640')
 
     choose('5000')
     elapse(5_000)
     // Beta is the last engine in the cycle, so the next step is all models.
-    followingShowsRows('120.0', '640.0')
+    followingShowsRows('120', '640')
 
     choose('off')
 
-    followingShows('640.0')
+    followingShows('640')
     expect(screen.getByText('Rotate')).toBeInTheDocument()
     expect(countdown()).not.toBeInTheDocument()
     elapse(30_000)
-    followingShows('640.0')
+    followingShows('640')
   })
 
   it('is remembered by this browser and never written to the configuration', async () => {
@@ -361,7 +366,7 @@ describe('a rotating page', () => {
 
     expect(rotation()).toHaveValue('10000')
     elapse(10_000)
-    followingShows('120.0')
+    followingShows('120')
   })
 })
 
@@ -375,7 +380,7 @@ describe('rotation and edit mode', () => {
     choose('5000')
 
     elapse(5_000)
-    followingShows('120.0')
+    followingShows('120')
 
     // Two seconds into the next countdown, the operator starts editing.
     elapse(2_000)
@@ -385,7 +390,7 @@ describe('rotation and edit mode', () => {
     // it had, however long the session lasts.
     expect(queryRotation()).not.toBeInTheDocument()
     elapse(60_000)
-    followingShows('120.0')
+    followingShows('120')
 
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
 
@@ -394,9 +399,9 @@ describe('rotation and edit mode', () => {
     expect(rotation()).toHaveValue('5000')
     expect(countdown()).toBeInTheDocument()
     elapse(4_999)
-    followingShows('120.0')
+    followingShows('120')
     elapse(1)
-    followingShows('640.0')
+    followingShows('640')
   })
 
   it('resumes after Save layout too', async () => {
@@ -407,7 +412,7 @@ describe('rotation and edit mode', () => {
 
     fireEvent.click(editLayout())
     elapse(30_000)
-    followingShowsRows('120.0', '640.0')
+    followingShowsRows('120', '640')
 
     fireEvent.click(screen.getByRole('button', { name: 'Save layout' }))
     await act(async () => {})
@@ -417,6 +422,6 @@ describe('rotation and edit mode', () => {
 
     expect(rotation()).toHaveValue('3000')
     elapse(3_000)
-    followingShows('120.0')
+    followingShows('120')
   })
 })

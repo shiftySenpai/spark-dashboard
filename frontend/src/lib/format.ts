@@ -13,19 +13,39 @@ const KIB = 1024
 const MIB = 1024 * 1024
 const GIB = 1024 * 1024 * 1024
 
+/**
+ * A number the way an operator reads it: whole from 1 up, one decimal below 1.
+ *
+ * Every figure on this dashboard comes off a 1 Hz poll, so the tenths of a
+ * watt, a tok/s or a GB/s are sampling noise rather than information — but a
+ * value under 1 *is* information (0.4 tok/s is a straining engine, 0 is an idle
+ * one), so it keeps its single decimal instead of rounding into a lie. This is
+ * the one rounding rule; every formatter that used to pick its own number of
+ * decimals goes through it.
+ */
+export function whole(n: number): string {
+  return Math.abs(n) < 1 ? n.toFixed(1) : String(Math.round(n))
+}
+
+/** `whole` as a number rather than text — what a chart needs, so its axis
+ *  ticks, its tooltip and its line agree with the tile above them. */
+export function roundWhole(n: number): number {
+  return Math.abs(n) < 1 ? Number(n.toFixed(1)) : Math.round(n)
+}
+
 /** Format bytes to human-readable with auto-scaling: KB (<1MB), MB (<1GB), GB (>=1GB).
  *  Uses binary scaling (1024) under the conventional "GB" labels, matching `free -h`,
  *  `htop`, macOS, and Windows. */
 export function formatBytes(bytes: number): string {
-  if (bytes >= GIB) return `${(bytes / GIB).toFixed(1)} GB`
-  if (bytes >= MIB) return `${(bytes / MIB).toFixed(1)} MB`
-  return `${(bytes / KIB).toFixed(1)} KB`
+  if (bytes >= GIB) return `${whole(bytes / GIB)} GB`
+  if (bytes >= MIB) return `${whole(bytes / MIB)} MB`
+  return `${whole(bytes / KIB)} KB`
 }
 
 /** Format bytes as binary GiB, labelled "GB" to match OS conventions. Used
  *  where a whole pool is named rather than a rate — the memory panel's caption. */
-export function formatGiB(bytes: number, decimals = 0): string {
-  return `${(bytes / GIB).toFixed(decimals)} GB`
+export function formatGiB(bytes: number): string {
+  return `${whole(bytes / GIB)} GB`
 }
 
 /** Format bytes/sec to human-readable rate string */
@@ -33,17 +53,17 @@ export function formatRate(bytesPerSec: number): string {
   return `${formatBytes(bytesPerSec)}/s`
 }
 
-/** Format watts with one decimal */
+/** Format watts */
 export function formatWatts(watts: number): string {
-  return `${watts.toFixed(1)} W`
+  return `${whole(watts)} W`
 }
 
 /** Format power as "current / limit W" */
 export function formatPower(current: number | null, limit: number | null): string {
   if (current === null) return 'N/A'
-  const currentStr = `${current.toFixed(1)} W`
+  const currentStr = `${whole(current)} W`
   if (limit === null) return currentStr
-  return `${current.toFixed(1)} W / ${limit.toFixed(1)} W`
+  return `${whole(current)} W / ${whole(limit)} W`
 }
 
 /** Format temperature as integer with " C" suffix */
@@ -91,10 +111,10 @@ export function tempColor(celsius: number | null): string {
 
 // --- LLM Engine Formatting Functions (Phase 2) ---
 
-/** Format tokens per second: one decimal place. Null -> 'N/A'. Per UI-SPEC: unit is "tok/s" */
+/** Format tokens per second. Null -> 'N/A'. Per UI-SPEC: unit is "tok/s" */
 export function formatTps(tps: number | null): string {
   if (tps === null) return 'N/A'
-  return tps.toFixed(1)
+  return whole(tps)
 }
 
 /** Format time to first token in milliseconds: integer. Null -> 'N/A'. Per UI-SPEC: unit is "ms" */
@@ -106,9 +126,9 @@ export function formatTtft(ms: number | null): string {
 /** Auto-scale a duration given in ms to the most readable unit. Returns { value, unit }. */
 export function formatDurationMs(ms: number | null): { value: string; unit: string } {
   if (ms === null) return { value: 'N/A', unit: '' }
-  if (ms >= 60_000) return { value: (ms / 60_000).toFixed(1), unit: 'min' }
-  if (ms >= 1_000) return { value: (ms / 1_000).toFixed(2), unit: 's' }
-  return { value: Math.round(ms).toString(), unit: 'ms' }
+  if (ms >= 60_000) return { value: whole(ms / 60_000), unit: 'min' }
+  if (ms >= 1_000) return { value: whole(ms / 1_000), unit: 's' }
+  return { value: whole(ms), unit: 'ms' }
 }
 
 /** Format the value portion of an auto-scaled duration (for BigNumberSparkline format prop). */
@@ -136,9 +156,10 @@ export function formatKvCache(percent: number | null): string {
   return `${Math.round(percent)}%`
 }
 
-/** Abbreviate a large cumulative count: 950 -> "950", 1234 -> "1.2K",
- *  3.4e9 -> "3.4B". One decimal above 1000, trailing ".0" trimmed.
- *  Null/negative -> '--'. Used for lifetime token totals. */
+/** Abbreviate a large cumulative count: 950 -> "950", 1234 -> "1K",
+ *  3.4e9 -> "3B". Whole at every step — see `whole` — so a counter below 10K
+ *  is coarser here than it is in `formatExactTokens`, which is why the
+ *  lifetime-counters panel wears the exact figure instead. Null/negative -> '--'. */
 export function formatCompactTokens(n: number | null): string {
   if (n === null || !Number.isFinite(n) || n < 0) return '--'
   if (n < 1000) return String(Math.round(n))
@@ -151,8 +172,7 @@ export function formatCompactTokens(n: number | null): string {
   const unit = units.find(u => n >= u.value)
   if (!unit) return String(Math.round(n))
   const scaled = n / unit.value
-  const text = scaled.toFixed(1).replace(/\.0$/, '')
-  return `${text}${unit.suffix}`
+  return `${whole(scaled)}${unit.suffix}`
 }
 
 const exactTokensFormatter = new Intl.NumberFormat('en-US')
@@ -166,11 +186,11 @@ export function formatExactTokens(n: number | null): string {
   return exactTokensFormatter.format(Math.round(n))
 }
 
-/** Format mean acceptance length (accepted tokens per draft attempt): two
- *  decimals, e.g. "3.42". Null/non-finite/negative -> '--'. */
+/** Format mean acceptance length (accepted tokens per draft attempt): whole,
+ *  one decimal under 1. Null/non-finite/negative -> '--'. */
 export function formatAcceptanceLength(n: number | null): string {
   if (n === null || !Number.isFinite(n) || n < 0) return '--'
-  return n.toFixed(2)
+  return whole(n)
 }
 
 /** Label for an engine's GPU chip: "GPU 0", or "GPU 0+1" when the engine spans
@@ -449,14 +469,13 @@ export function formatLoadedModelSize(model: Pick<LoadedModel, 'size_bytes' | 'v
 /**
  * A loaded model's context window as the chip beside its size: tokens in
  * binary thousands, the way context windows are named (2048 -> "2K ctx",
- * 131072 -> "128K ctx"), one decimal when not a whole number. Null -> null, so
+ * 131072 -> "128K ctx"), whole. Null -> null, so
  * the caller omits the chip.
  */
 export function formatContextLength(tokens: number | null): string | null {
   if (tokens === null || !Number.isFinite(tokens) || tokens <= 0) return null
   if (tokens < 1024) return `${Math.round(tokens)} ctx`
-  const thousands = (tokens / 1024).toFixed(1).replace(/\.0$/, '')
-  return `${thousands}K ctx`
+  return `${whole(tokens / 1024)}K ctx`
 }
 
 /**

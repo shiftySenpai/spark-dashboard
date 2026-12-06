@@ -37,7 +37,7 @@ export function GpuMemoryPanel({ panel }: PanelContentProps) {
             displayValue:
               pct === null
                 ? '—'
-                : `${formatGiB(c.gpu.memory_used_bytes ?? 0, 1)}/${formatGiB(c.gpu.memory_total_bytes ?? 0, 1)}`,
+                : `${formatGiB(c.gpu.memory_used_bytes ?? 0)}/${formatGiB(c.gpu.memory_total_bytes ?? 0)}`,
             unit: '%',
             yDomain: [0, 100] as [number, number],
             data: c.data,
@@ -67,7 +67,7 @@ export function GpuMemoryPanel({ panel }: PanelContentProps) {
       value: used,
       total,
       color: NVIDIA_THEME.accent,
-      label: `${formatGiB(used, 1)} / ${formatGiB(total, 1)}`,
+      label: `${formatGiB(used)} / ${formatGiB(total)}`,
     },
   ]
   const label = gpuLabel(resolution, 'VRAM')

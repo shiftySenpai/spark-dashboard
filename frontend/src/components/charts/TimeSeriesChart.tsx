@@ -14,6 +14,7 @@ import {
   ChartTooltipContent,
 } from '@/components/ui/chart'
 import { NVIDIA_THEME } from '@/lib/theme'
+import { roundWhole } from '@/lib/format'
 
 interface DataPoint {
   timestamp: number
@@ -160,6 +161,16 @@ export const TimeSeriesChart = React.memo(function TimeSeriesChart({
     chartConfig = { value: { label: seriesLabel ?? unit ?? '', color: lineColor } }
     lineKeys = [{ key: 'value', color: lineColor, axis: 'left' }]
   }
+  // Everything this dashboard shows is read whole (see `whole`), so the chart
+  // rounds its own samples too — otherwise the tile above says 108 tok/s while
+  // its tooltip and its axis tick say 108.24.
+  chartData = chartData.map((row) => {
+    const rounded: Record<string, number> = {}
+    for (const [key, value] of Object.entries(row)) {
+      rounded[key] = key === 'timestamp' ? value : roundWhole(value)
+    }
+    return rounded
+  })
   const hasRightAxis = lineKeys.some((l) => l.axis === 'right')
   // Tight y-axis width so the plot area sits close to the card's left
   // edge — keeps chart lines roughly aligned with the title/legend above.

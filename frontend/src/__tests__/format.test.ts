@@ -23,6 +23,8 @@ import {
   notReportedMessage,
   shortGpuName,
   apiKeySourceLabel,
+  whole,
+  roundWhole,
 } from '../lib/format'
 import { HF_QWEN, TINYLLAMA, ollamaEngine } from '../test/ollama'
 import { METRIC_GROUPS, type EngineType, type ModelInfo } from '../types/metrics'
@@ -30,17 +32,30 @@ import { METRIC_GROUPS, type EngineType, type ModelInfo } from '../types/metrics
 const GIB = 1_073_741_824
 const MIB = 1_048_576
 
+describe('whole', () => {
+  it('is whole from 1 up and keeps one decimal below 1', () => {
+    expect(whole(120.4)).toBe('120')
+    expect(whole(120.6)).toBe('121')
+    expect(whole(1)).toBe('1')
+    expect(whole(0.4)).toBe('0.4')
+    expect(whole(0)).toBe('0.0')
+    // The chart's copy of the same rule, as a number.
+    expect(roundWhole(120.6)).toBe(121)
+    expect(roundWhole(0.4)).toBe(0.4)
+  })
+})
+
 describe('formatBytes', () => {
   it('uses binary GiB under the "GB" label', () => {
-    expect(formatBytes(2 * GIB)).toBe('2.0 GB')
+    expect(formatBytes(2 * GIB)).toBe('2 GB')
   })
 
   it('uses binary MiB under the "MB" label', () => {
-    expect(formatBytes(5 * MIB)).toBe('5.0 MB')
+    expect(formatBytes(5 * MIB)).toBe('5 MB')
   })
 
   it('falls back to KB below 1 MiB', () => {
-    expect(formatBytes(2048)).toBe('2.0 KB')
+    expect(formatBytes(2048)).toBe('2 KB')
   })
 })
 
@@ -57,12 +72,13 @@ describe('formatCompactTokens', () => {
     expect(formatCompactTokens(999.6)).toBe('1000')
   })
 
-  it('abbreviates with K/M/B/T and trims trailing .0', () => {
+  it('abbreviates with K/M/B/T, whole at every step', () => {
     expect(formatCompactTokens(1000)).toBe('1K')
-    expect(formatCompactTokens(1234)).toBe('1.2K')
+    expect(formatCompactTokens(1234)).toBe('1K')
+    expect(formatCompactTokens(4321)).toBe('4K')
     expect(formatCompactTokens(1_000_000)).toBe('1M')
-    expect(formatCompactTokens(1_250_000_000)).toBe('1.3B')
-    expect(formatCompactTokens(3.4e12)).toBe('3.4T')
+    expect(formatCompactTokens(1_250_000_000)).toBe('1B')
+    expect(formatCompactTokens(3.4e12)).toBe('3T')
   })
 })
 
@@ -90,10 +106,11 @@ describe('formatAcceptanceLength', () => {
     expect(formatAcceptanceLength(Number.POSITIVE_INFINITY)).toBe('--')
   })
 
-  it('formats accepted-tokens-per-draft to two decimals', () => {
-    expect(formatAcceptanceLength(3)).toBe('3.00')
-    expect(formatAcceptanceLength(3.4167)).toBe('3.42')
-    expect(formatAcceptanceLength(0)).toBe('0.00')
+  it('formats accepted-tokens-per-draft whole, one decimal under 1', () => {
+    expect(formatAcceptanceLength(3)).toBe('3')
+    expect(formatAcceptanceLength(3.4167)).toBe('3')
+    expect(formatAcceptanceLength(0.75)).toBe('0.8')
+    expect(formatAcceptanceLength(0)).toBe('0.0')
   })
 })
 
@@ -256,11 +273,11 @@ describe('engineModelLabel', () => {
 describe('formatLoadedModelSize', () => {
   it('reads a model wholly in GPU memory as its size alone', () => {
     // The captured tinyllama: 800454656 bytes, all of it in VRAM.
-    expect(formatLoadedModelSize(TINYLLAMA)).toBe('763.4 MB')
+    expect(formatLoadedModelSize(TINYLLAMA)).toBe('763 MB')
   })
 
   it('adds the VRAM share of a model partly offloaded to the CPU', () => {
-    expect(formatLoadedModelSize(HF_QWEN)).toBe('6.0 GB (4.0 GB VRAM)')
+    expect(formatLoadedModelSize(HF_QWEN)).toBe('6 GB (4 GB VRAM)')
   })
 })
 
@@ -272,8 +289,8 @@ describe('formatContextLength', () => {
     expect(formatContextLength(40960)).toBe('40K ctx')
   })
 
-  it('keeps one decimal for a window that is not a whole number of K', () => {
-    expect(formatContextLength(32000)).toBe('31.3K ctx')
+  it('rounds a window that is not a whole number of K', () => {
+    expect(formatContextLength(32000)).toBe('31K ctx')
   })
 
   it('counts a window under 1024 in tokens, and omits an unknown or empty one', () => {

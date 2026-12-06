@@ -111,7 +111,7 @@ describe('an engine panel in a real layout engine', () => {
 
     await waitFor(() => {
       // The values are what the panel is for, so they survive the squeeze…
-      expect(getByText('120.0')).toBeTruthy()
+      expect(getByText('120')).toBeTruthy()
       // …and nothing tries to squeeze a chart into what is left.
       expect(container.querySelector('[data-chart]')).toBeNull()
     })
@@ -121,7 +121,7 @@ describe('an engine panel in a real layout engine', () => {
     const { container, getByText } = render(<Harness width={320} height={320} />)
 
     await waitFor(() => {
-      expect(getByText('120.0')).toBeTruthy()
+      expect(getByText('120')).toBeTruthy()
       expect(container.querySelector('[data-chart]')).toBeTruthy()
     })
   })

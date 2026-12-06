@@ -1,6 +1,6 @@
 import { MetricTile } from '@/components/engines/EnginePanelPrimitives'
 import { useLatestSnapshot } from '@/hooks/useMetricsStore'
-import { formatAge, formatTps, formatTtft } from '@/lib/format'
+import { formatAge, formatTps, formatTtft, whole } from '@/lib/format'
 import {
   newestFirst,
   requestSummary,
@@ -96,7 +96,7 @@ function RequestRow({
   return (
     <li
       className="flex items-center gap-1.5 min-w-0 shrink-0"
-      title={`${seconds.toFixed(1)}s · ${formatTps(request.tokens_per_sec)} tok/s · TTFT ${formatTtft(request.ttft_ms)}ms · ${formatAge(request.end_ms, axis.to)} ago`}
+      title={`${whole(seconds)}s · ${formatTps(request.tokens_per_sec)} tok/s · TTFT ${formatTtft(request.ttft_ms)}ms · ${formatAge(request.end_ms, axis.to)} ago`}
     >
       <span className="relative flex-1 min-w-0 h-2 rounded-sm bg-white/[0.04]">
         <span

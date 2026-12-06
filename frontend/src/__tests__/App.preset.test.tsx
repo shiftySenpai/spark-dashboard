@@ -183,7 +183,7 @@ describe('the default preset on the hosts it ships to', () => {
 
     // Live values, not placeholders, on both halves of the page.
     expect(within(screen.getByRole('region', { name: 'GPU Utilization' })).getByText('70')).toBeInTheDocument()
-    expect(within(screen.getByRole('region', { name: 'Decode Throughput' })).getByText('812.0')).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Decode Throughput' })).getByText('812')).toBeInTheDocument()
     expect(screen.queryByText('No inference engine running.')).not.toBeInTheDocument()
     expect(screen.queryByText('No GPU on this host.')).not.toBeInTheDocument()
     expect(screen.queryByText('This panel is not available yet.')).not.toBeInTheDocument()

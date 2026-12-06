@@ -4,7 +4,7 @@
  * one visual vocabulary without duplicating logic.
  */
 
-import { formatCompactTokens, formatAcceptanceLength, fmtVal, NOT_REPORTED } from '@/lib/format'
+import { formatCompactTokens, formatAcceptanceLength, fmtVal, whole, NOT_REPORTED } from '@/lib/format'
 import type { Trend } from '@/lib/engineStats'
 import { AnimatedCounter } from './AnimatedCounter'
 
@@ -289,7 +289,7 @@ export function GoodputTile({ label, pct, emphasize, notReported }: GoodputTileP
   const sizeClass = emphasize
     ? 'text-2xl xl:text-3xl 2xl:text-4xl min-[1920px]:text-5xl'
     : 'text-lg xl:text-xl 2xl:text-2xl min-[1920px]:text-3xl min-[2560px]:text-4xl'
-  const display = pct === null ? '--' : pct.toFixed(pct >= 99.95 ? 0 : 1)
+  const display = pct === null ? '--' : whole(pct)
   return (
     <div role="group" aria-label={label} className="flex flex-col gap-0.5 min-w-0">
       <span className="text-[10px] 2xl:text-xs min-[1920px]:text-sm font-medium text-zinc-400 uppercase tracking-wider truncate">

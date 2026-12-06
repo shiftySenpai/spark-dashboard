@@ -40,7 +40,7 @@ describe('GoodputTile', () => {
   it('shows its percentage when the figure is reported', () => {
     render(<GoodputTile label="TTFT" pct={99} />)
     const tile = screen.getByRole('group', { name: 'TTFT' })
-    expect(within(tile).getByText('99.0')).toBeInTheDocument()
+    expect(within(tile).getByText('99')).toBeInTheDocument()
     expect(within(tile).queryByText('not reported')).not.toBeInTheDocument()
   })
 

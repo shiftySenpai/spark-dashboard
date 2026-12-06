@@ -4,15 +4,14 @@ Project-specific. Global rules in `~/.claude/rules/` still apply.
 
 ## Branches & commits
 
-- Remotes: `origin` = **upstream** (niklasfrick/spark-dashboard), `fork` = shiftySenpai/spark-dashboard. Day-to-day work lands on the fork's `main` directly: `<type>/<slug>` branch (`feat/...`, `fix/...`, `docs/...`) → rebase onto `main` → `git merge --ff-only` → push to `fork`.
-- Finished features are contributed **upstream** as PRs. An upstream PR is a **fresh branch cut from latest `origin/main`** carrying only the feature's commits (cherry-picked, fork-only chores/docs skipped) — never the fork's `main`, whose history contains duplicated HEC commits, upstream-sync merges, and fork tooling. Upstream state as of the 2026-10-14 sync: **#125 (HEC export) CLOSED unmerged** — upstream #133 records pushing metrics to an external sink as out of scope, so **HEC is fork-only permanently** and its ADR is `docs/adr/0005-splunk-hec-export.md` (upstream owns 0004, "engines declare what they report"). **#122 (GPU PCIe) is merged upstream** and now arrives through the sync rather than a cherry-pick. **#126 (llama.cpp + engine rows/dashboard) is still open** and was stacked on #125 — re-cut it onto current upstream main, where it must also implement `EngineAdapter::metric_groups` (upstream's ADR-0004 contract) rather than the frontend `lib/engineCapabilities.ts` table. Upstream **#141 (SGLang)** is open and will touch the same adapter surface.
-- Fork-only files never go upstream: `CLAUDE.md` edits, `docs/repo-graph.md`, `.gitignore` additions, spec files (`LlamaCppEngine-spec.md`, `SplunkHEC-spec.md`), `Splunk-App/`, `graphify-out/`.
-- Every commit must be a valid Conventional Commit (release-please reads commits in **both** repos — never hand-edit version fields, `.release-please-manifest.json`, or `CHANGELOG.md`).
-- Run the pre-commit checks below before pushing. GitHub Actions is not enabled on this fork; upstream runs its own CI on PRs.
+- One remote: `origin` = shiftySenpai/spark-dashboard. This repo **is** the product; the upstream it was forked from (niklasfrick/spark-dashboard) was dropped on 2026-12-05 and is not synced, cherry-picked, or PR'd to any more — do not re-add it. Day-to-day work lands on `main` directly: `<type>/<slug>` branch (`feat/...`, `fix/...`, `docs/...`) → rebase onto `main` → `git merge --ff-only` → `git push origin main`.
+- Everything is ours now, including what used to be "fork-only": `Splunk-App/`, `CLAUDE.md`, `docs/repo-graph.md`, the spec files and `graphify-out/`. The HEC export (`docs/adr/0005-splunk-hec-export.md`) is a first-class feature here, not an upstream-rejected side branch.
+- Every commit is a valid Conventional Commit (`<type>(<scope>)<!>: <description>`) — it is what the release notes are assembled from, and what tells a reader six months later which change breaks an operator's saved SPL.
+- Run the pre-commit checks below before pushing. GitHub Actions has never run on this repo: `.github/workflows/release-please.yml` and `publish.yml` are inert leftovers from the upstream setup, nothing triggers them, and they are not a safety net. (Delete them in a `ci:` commit if you want the tree honest.)
 
-## Commits drive releases
+## Releases are hand-managed (since 2026-12-05)
 
-`release-please` reads commits on `main` to bump versions and publish to crates.io. Format: `<type>(<scope>)<!>: <description>`.
+There is no release-please run any more: cut a release yourself, in one commit, then tag it. Commit types still decide the number — that is the only reason they are enforced:
 
 | Type                                                       | Bump (pre-1.0)                  |
 | ---------------------------------------------------------- | ------------------------------- |
@@ -21,19 +20,23 @@ Project-specific. Global rules in `~/.claude/rules/` still apply.
 | `feat!:` / `BREAKING CHANGE:`                              | minor (we stay pre-1.0 — see below) |
 | `chore`, `docs`, `refactor`, `test`, `ci`, `perf`, `style` | none                            |
 
-"Bump" is version impact only — `chore`/`deps` still appear in the changelog under "Dependencies & Chores" (see `changelog-sections` in `release-please-config.json`); only `docs`/`style`/`refactor`/`test`/`build`/`ci` stay hidden.
+A release commit is `chore(release): <version>` and touches exactly the version fields release-please used to own, all in step:
 
-Tags: `vX.Y.Z`. After merge, release-please opens a rolling release PR; merging it tags + triggers `publish.yml` (`cargo publish`).
+1. `version` in `Cargo.toml`, 2. `version` in `frontend/package.json` (use `npm version --no-git-tag-version`, it fixes `frontend/package-lock.json` too), 3. `Cargo.lock` (any `cargo check` after 1 rewrites it), 4. `.release-please-manifest.json`.
+
+Then `git tag spark-dashboard-vX.Y.Z && git push origin main --tags` and `gh release create spark-dashboard-vX.Y.Z --generate-notes` — the GitHub Release is the changelog now. `CHANGELOG.md` is historical: it holds what release-please wrote up to 0.16.0 and is not maintained by hand.
+
+**No crates.io publish.** The `spark-dashboard` name on crates.io belongs to the repo we dropped, and publishing from here would fight it for the name. Deploying means `./deploy-local.sh` on the host (builds the frontend, swaps `/usr/local/bin/spark-dashboard`, restarts the service).
 
 ### Propose a version, then ask (standing rule, 2026-10-06)
 
-When a batch of work finishes, **propose the next number and ask the human before anything ships** — never let a bump happen silently through release-please, and never hand-bump to "help". The proposal states: the number, the commit types that justify it, and whether to batch it with in-flight work instead of dripping minors (every `feat` is a minor, so a release per merge makes the number meaningless — merge the rolling release PR at a milestone).
+When a batch of work finishes, **propose the next number and ask the human before anything ships** — never let a bump happen on its own, and never bump to "help" with work still in flight. The proposal states: the number, the commit types that justify it, and whether to batch it with in-flight work instead of dripping minors (every `feat` is a minor, so a release per merge makes the number meaningless).
 
-**We stay on `0.x` indefinitely**: no 1.0.0, so `bump-minor-pre-major` semantics hold forever and the number can never signal breakage. A breaking change is `feat!:`/`BREAKING CHANGE:` → still a minor, and the changelog's BREAKING CHANGES section (written like 0.14.0's: names exactly what an operator loses) is the only upgrade warning. Keep scopes stable and few — `(hec) (gpu) (dashboard) (engines) (metrics) (deploy) (docker) (config) (frontend) (ui)` — that grouping, not the number, is what makes a release readable.
+**We stay on `0.x` indefinitely**: no 1.0.0, so a minor bump carries no promise of stability and the number can never signal breakage. A breaking change is `feat!:`/`BREAKING CHANGE:` → still a minor, and the release notes' BREAKING CHANGES section (written like 0.14.0's: names exactly what an operator loses) is the only upgrade warning. Keep scopes stable and few — `(hec) (gpu) (dashboard) (engines) (metrics) (deploy) (docker) (config) (frontend) (ui)` — that grouping, not the number, is what makes a release readable.
 
 `DASHBOARD_SCHEMA_VERSION` is a **separate axis** (the on-disk document contract, bumped on every shape change including additive, with a migration + version test). Never encode it in the app version; do name it in the release notes, since it decides whether an operator's saved config survives the upgrade.
 
-**Never hand-edit the release-please-owned bits**: the `version` fields of `Cargo.toml` and `frontend/package.json`, `.release-please-manifest.json`, and `CHANGELOG.md`. Dependency changes to those same files are fine when driven through the proper tooling (`cargo update`/`cargo add`, `npm install`/`npm update` — which also rewrite `Cargo.lock`/`frontend/package-lock.json`); just leave the `version` fields untouched.
+Dependency changes to `Cargo.toml`/`frontend/package.json` are fine when driven through the proper tooling (`cargo update`/`cargo add`, `npm install`/`npm update` — which also rewrite `Cargo.lock`/`frontend/package-lock.json`); only the `version` fields move in a `chore(release):` commit.
 
 ## Pre-commit checks (run before pushing)
 

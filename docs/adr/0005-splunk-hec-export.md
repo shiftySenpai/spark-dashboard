@@ -103,6 +103,15 @@ event when no engine reports metrics.)
   average, and a `sum()` of a host metric is a query mistake, not a data
   defect. Both stay queryable in the Metrics data model
   (`metric_name="gpu0.utilization_pct"`, `inference_engine=vllm`).
+- **Every exported number is an integer**, in the unit its field already
+  names: `*_pct` is whole percent, `*_ms` whole milliseconds, `*_bytes` and the
+  engine counters were always whole. Splunk stores raw event text, so a
+  `254.392` costs bytes on every event and then forces a `round()` into every
+  SPL that aggregates it — search-head CPU and memory paid per search for a
+  decision the host can make once. The rounding happens at the export boundary
+  (`integer_metric_value` in `src/hec.rs`), values keep their field names and
+  units, and a non-finite value (an engine serving `NaN`) stays `null` rather
+  than being rounded into a fabricated zero.
 - **gpu_events** (XID faults, power/thermal) are **not** metrics: they go as
   JSON events to a separate conventional index (`events_index` config field,
   default `main` — a metrics-type index cannot mix events and metrics).

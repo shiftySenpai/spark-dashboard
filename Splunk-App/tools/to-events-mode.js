@@ -136,7 +136,7 @@ function rewrite(id, source) {
       return (
         `| search index=${EVENTS_INDEX} sourcetype=${SOURCETYPE} inference_engine=vllm` +
         ' | stats max(total_generation_tokens) as max_token' +
-        ' | eval lifetime_token_gen = round(max_token,0)' +
+        ' | rename max_token as lifetime_token_gen' +
         ' | table lifetime_token_gen'
       );
 

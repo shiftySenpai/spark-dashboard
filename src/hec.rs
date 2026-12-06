@@ -685,6 +685,11 @@ fn metric_event(
         "index": index,
     });
     let body = event.as_object_mut().expect("json! object");
+    // One pass over the field set: every number leaves this host as an integer.
+    let fields: Map<String, Value> = fields
+        .into_iter()
+        .map(|(key, value)| (key, integer_metric_value(value)))
+        .collect();
     match mode {
         // Splunk's multiple-measurement metrics format: "event" must be the
         // literal string "metric" and the metric_name:* fields go under
@@ -708,6 +713,31 @@ fn metric_event(
         }
     }
     event
+}
+
+/// Export a metric number as an integer, keeping its unit.
+///
+/// Splunk stores the raw event text, so a `254.392` costs bytes on every event
+/// and then forces a `round()` in every SPL that aggregates it — search-head
+/// CPU and memory paid on every search for a decision the host can make once.
+/// The values that arrive as floats (percentages, throughputs, latencies) are
+/// rounded here; the ones that were always whole (bytes, counters) are simply
+/// written without a decimal point. A non-finite value stays `null` rather
+/// than becoming a fabricated zero, which is what serializing it did before.
+fn integer_metric_value(value: Value) -> Value {
+    let Value::Number(number) = value else {
+        return value;
+    };
+    // Integers this map already holds (bytes, counters) pass through untouched,
+    // so a counter too big for `f64` to hold exactly is never bent by the trip
+    // through floating point.
+    if number.is_i64() || number.is_u64() {
+        return Value::Number(number);
+    }
+    match number.as_f64() {
+        Some(v) if v.is_finite() => Value::from(v.round() as i64),
+        _ => Value::Null,
+    }
 }
 
 /// The engine type as the `inference_engine` field value: the serde spelling
@@ -1787,18 +1817,75 @@ mod tests {
         // literal string "metric", not the fields payload — a metrics-type
         // index silently drops anything sent without this exact marker.
         assert_eq!(events[0]["event"], "metric");
-        assert_eq!(inner["metric_name:gpu0.utilization_pct"], 87.0);
-        assert_eq!(inner["metric_name:gpu0.power_watts"], 142.5);
-        assert_eq!(inner["metric_name:gpu1.utilization_pct"], 12.0);
-        assert_eq!(inner["metric_name:cpu.utilization_pct"], 12.5);
-        assert_eq!(inner["metric_name:memory.used_bytes"], 4.0);
-        assert_eq!(inner["metric_name:disk.read_bytes_per_sec"], 1.0);
-        assert_eq!(inner["metric_name:network.tx_bytes_per_sec"], 4.0);
+        assert_eq!(inner["metric_name:gpu0.utilization_pct"], 87);
+        assert_eq!(inner["metric_name:gpu0.power_watts"], 143);
+        assert_eq!(inner["metric_name:gpu1.utilization_pct"], 12);
+        assert_eq!(inner["metric_name:cpu.utilization_pct"], 13);
+        assert_eq!(inner["metric_name:memory.used_bytes"], 4);
+        assert_eq!(inner["metric_name:disk.read_bytes_per_sec"], 1);
+        assert_eq!(inner["metric_name:network.tx_bytes_per_sec"], 4);
         assert!(inner
             .as_object()
             .unwrap()
             .keys()
             .all(|key| !key.starts_with("metric_name:engine.")));
+    }
+
+    #[test]
+    fn every_exported_number_is_an_integer_so_spl_never_needs_round() {
+        // The figures this host really reports: a power draw with three
+        // decimals, a throughput with fifteen, a sub-millisecond queue time.
+        let snap = snapshot(|s| {
+            s.cpu.aggregate_percent = 32.942_71;
+            s.gpus = vec![GpuMetrics {
+                power_watts: Some(254.392),
+                ..empty_gpu(0)
+            }];
+            s.engines = vec![EngineSnapshot {
+                metrics: Some(EngineMetrics {
+                    tokens_per_sec: Some(270.182_291_673_157_4),
+                    inter_token_latency_ms: Some(3.918_166_111_586_675),
+                    prefix_cache_hit_rate: Some(96.557_869_481_267_46),
+                    ..EngineMetrics::default()
+                }),
+                ..engine_with(Some(1), Some(0))
+            }];
+        });
+
+        for mode in [MetricMode::Metrics, MetricMode::Events] {
+            for event in build_metric_events(&snap, "dgx-01", "idx", mode) {
+                let fields = match mode {
+                    MetricMode::Metrics => &event["fields"],
+                    MetricMode::Events => &event["event"],
+                };
+                for (key, value) in fields.as_object().unwrap() {
+                    let Value::Number(number) = value else {
+                        continue;
+                    };
+                    assert!(
+                        number.is_i64() || number.is_u64(),
+                        "{mode:?} exported {key} as {value}: a decimal in the index costs raw bytes on \
+                         every event and forces round() in every search that averages it"
+                    );
+                    // The serialized text is what Splunk stores and every
+                    // search pays for, so the contract is proven there too.
+                    assert!(
+                        !serde_json::to_string(value).unwrap().contains('.'),
+                        "{mode:?} serialized {key} with a decimal point"
+                    );
+                }
+            }
+        }
+
+        let inner = &build_metric_events(&snap, "dgx-01", "main", MetricMode::Events)[0]["event"];
+        assert_eq!(inner["cpu_utilization_pct"], 33);
+        assert_eq!(inner["gpu0_power_watts"], 254);
+        assert_eq!(inner["tokens_per_sec"], 270);
+        assert_eq!(inner["prefix_cache_hit_rate"], 97);
+        // Rounding is where integers lose resolution: a sub-millisecond queue
+        // time arrives as a whole millisecond now, so the trade-off stays
+        // visible here rather than surprising someone mid-dashboard.
+        assert_eq!(inner["inter_token_latency_ms"], 4);
     }
 
     #[test]
@@ -1821,9 +1908,9 @@ mod tests {
         assert_eq!(events[0]["index"], "main");
         // Same envelope, so a search can key on the sourcetype in either mode.
         assert_eq!(events[0]["sourcetype"], "spark_dashboard");
-        assert_eq!(inner["gpu0_utilization_pct"], 87.0);
-        assert_eq!(inner["cpu_utilization_pct"], 12.5);
-        assert_eq!(inner["memory_used_bytes"], 4.0);
+        assert_eq!(inner["gpu0_utilization_pct"], 87);
+        assert_eq!(inner["cpu_utilization_pct"], 13);
+        assert_eq!(inner["memory_used_bytes"], 4);
         // No dotted names: those need quoting in SPL, which is the friction
         // this mode exists to remove.
         assert!(inner
@@ -1854,8 +1941,8 @@ mod tests {
         // Identity is a field, not a name prefix: the metric name is bare.
         assert_eq!(inner["inference_engine"], "vllm");
         assert_eq!(inner["model"], "llama-3-8b-instruct");
-        assert_eq!(inner["tokens_per_sec"], 120.0);
-        assert_eq!(inner["req_running"], 4.0);
+        assert_eq!(inner["tokens_per_sec"], 120);
+        assert_eq!(inner["req_running"], 4);
         assert!(inner.get("engine_vllm_tokens_per_sec").is_none());
         assert!(inner
             .as_object()
@@ -1881,7 +1968,7 @@ mod tests {
             "no engine reports metrics: host-only fallback"
         );
         let inner = &events[0]["event"];
-        assert_eq!(inner["cpu_utilization_pct"], 12.5);
+        assert_eq!(inner["cpu_utilization_pct"], 13);
         assert!(inner.get("inference_engine").is_none());
         assert!(inner.get("model").is_none());
     }
@@ -1949,21 +2036,21 @@ mod tests {
         let first = &events[0]["fields"];
         assert_eq!(first["inference_engine"], "vllm");
         assert_eq!(first["model"], "fast-model");
-        assert_eq!(first["metric_name:tokens_per_sec"], 120.0);
-        assert_eq!(first["metric_name:ttft_ms"], 80.0);
-        assert_eq!(first["metric_name:e2e_latency_ms"], 900.0);
-        assert_eq!(first["metric_name:req_running"], 4.0);
-        assert_eq!(first["metric_name:req_waiting"], 0.0);
+        assert_eq!(first["metric_name:tokens_per_sec"], 120);
+        assert_eq!(first["metric_name:ttft_ms"], 80);
+        assert_eq!(first["metric_name:e2e_latency_ms"], 900);
+        assert_eq!(first["metric_name:req_running"], 4);
+        assert_eq!(first["metric_name:req_waiting"], 0);
         let second = &events[1]["fields"];
-        assert_eq!(second["metric_name:tokens_per_sec"], 30.0);
-        assert_eq!(second["metric_name:req_waiting"], 2.0);
+        assert_eq!(second["metric_name:tokens_per_sec"], 30);
+        assert_eq!(second["metric_name:req_waiting"], 2);
         assert!(
             second.get("model").is_none(),
             "model absent when unresolved"
         );
         // Host metrics ride along in every event.
-        assert_eq!(first["metric_name:cpu.utilization_pct"], 12.5);
-        assert_eq!(second["metric_name:cpu.utilization_pct"], 12.5);
+        assert_eq!(first["metric_name:cpu.utilization_pct"], 13);
+        assert_eq!(second["metric_name:cpu.utilization_pct"], 13);
     }
 
     /// The Requests and Cache & Speculative Decoding cards are now part of
@@ -1994,20 +2081,20 @@ mod tests {
 
         let events = build_metric_events(&snap, "dgx-01", "metrics", MetricMode::Metrics);
         let inner = &events[0]["fields"];
-        assert_eq!(inner["metric_name:total_requests"], 412.0);
-        assert_eq!(inner["metric_name:swapped_requests"], 0.0);
-        assert_eq!(inner["metric_name:preemptions_total"], 3.0);
-        assert_eq!(inner["metric_name:kv_cache_percent"], 72.5);
-        assert_eq!(inner["metric_name:prefix_cache_hit_rate"], 58.0);
-        assert_eq!(inner["metric_name:prefix_cache_queries_total"], 900.0);
-        assert_eq!(inner["metric_name:spec_decode_acceptance_rate"], 74.0);
-        assert_eq!(inner["metric_name:spec_decode_acceptance_rate_live"], 81.0);
-        assert_eq!(inner["metric_name:spec_decode_mean_acceptance_length"], 1.9);
+        assert_eq!(inner["metric_name:total_requests"], 412);
+        assert_eq!(inner["metric_name:swapped_requests"], 0);
+        assert_eq!(inner["metric_name:preemptions_total"], 3);
+        assert_eq!(inner["metric_name:kv_cache_percent"], 73);
+        assert_eq!(inner["metric_name:prefix_cache_hit_rate"], 58);
+        assert_eq!(inner["metric_name:prefix_cache_queries_total"], 900);
+        assert_eq!(inner["metric_name:spec_decode_acceptance_rate"], 74);
+        assert_eq!(inner["metric_name:spec_decode_acceptance_rate_live"], 81);
+        assert_eq!(inner["metric_name:spec_decode_mean_acceptance_length"], 2);
         assert_eq!(
             inner["metric_name:spec_decode_accepted_tokens_total"],
             1500.0
         );
-        assert_eq!(inner["metric_name:spec_decode_draft_tokens_total"], 2000.0);
+        assert_eq!(inner["metric_name:spec_decode_draft_tokens_total"], 2000);
     }
 
     /// The Prefill/Decode throughput, Latency, and SLO Goodput cards are part
@@ -2041,20 +2128,20 @@ mod tests {
 
         let events = build_metric_events(&snap, "dgx-01", "metrics", MetricMode::Metrics);
         let inner = &events[0]["fields"];
-        assert_eq!(inner["metric_name:prompt_tokens_per_sec"], 1200.0);
-        assert_eq!(inner["metric_name:avg_prompt_tokens_per_sec"], 950.0);
-        assert_eq!(inner["metric_name:per_request_prompt_tps"], 1100.0);
+        assert_eq!(inner["metric_name:prompt_tokens_per_sec"], 1200);
+        assert_eq!(inner["metric_name:avg_prompt_tokens_per_sec"], 950);
+        assert_eq!(inner["metric_name:per_request_prompt_tps"], 1100);
         assert_eq!(inner["metric_name:total_prompt_tokens"], 480_000.0);
-        assert_eq!(inner["metric_name:avg_tokens_per_sec"], 60.0);
-        assert_eq!(inner["metric_name:per_request_tps"], 72.0);
+        assert_eq!(inner["metric_name:avg_tokens_per_sec"], 60);
+        assert_eq!(inner["metric_name:per_request_tps"], 72);
         assert_eq!(inner["metric_name:total_generation_tokens"], 190_000.0);
-        assert_eq!(inner["metric_name:queue_time_ms"], 4.5);
-        assert_eq!(inner["metric_name:tpot_ms"], 15.2);
-        assert_eq!(inner["metric_name:avg_batch_size"], 3.5);
-        assert_eq!(inner["metric_name:ttft_goodput_pct"], 91.0);
-        assert_eq!(inner["metric_name:itl_goodput_pct"], 84.0);
-        assert_eq!(inner["metric_name:tpot_goodput_pct"], 96.0);
-        assert_eq!(inner["metric_name:e2e_goodput_pct"], 77.0);
+        assert_eq!(inner["metric_name:queue_time_ms"], 5);
+        assert_eq!(inner["metric_name:tpot_ms"], 15);
+        assert_eq!(inner["metric_name:avg_batch_size"], 4);
+        assert_eq!(inner["metric_name:ttft_goodput_pct"], 91);
+        assert_eq!(inner["metric_name:itl_goodput_pct"], 84);
+        assert_eq!(inner["metric_name:tpot_goodput_pct"], 96);
+        assert_eq!(inner["metric_name:e2e_goodput_pct"], 77);
     }
 
     /// vLLM only emits `vllm:spec_decode_*` counters when speculative decoding

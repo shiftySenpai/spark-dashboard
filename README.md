@@ -4,8 +4,11 @@ Real-time hardware and LLM inference monitoring for Linux systems with NVIDIA
 GPUs. Developed and tested on the NVIDIA DGX Spark, but works on any Linux
 host with NVIDIA drivers — discrete-GPU workstations, DGX boxes, cloud VMs.
 A Rust backend collects GPU, CPU, memory, disk, and network metrics alongside
-vLLM, SGLang and llama.cpp engine statistics (plus status and loaded models for
-Ollama) and streams them over WebSocket to a React frontend.
+statistics from seven inference engines — vLLM, SGLang, llama.cpp, Strata, its
+fork Basalt, Infernix and Ollama — and streams them over WebSocket to a React
+frontend. The same snapshots export to Splunk over HEC, and the repo ships a
+Splunk app with two Dashboard Studio dashboards built for that data
+([`Splunk-App/`](./Splunk-App/README.md)).
 
 ![Stack](https://img.shields.io/badge/Rust-Axum-orange) ![Stack](https://img.shields.io/badge/React_19-TypeScript-blue) ![Stack](https://img.shields.io/badge/Tailwind_CSS_4-06B6D4) ![Stack](https://img.shields.io/badge/Vite_8-646CFF) ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -15,11 +18,14 @@ Ollama) and streams them over WebSocket to a React frontend.
 
 ### Install on your Linux host
 
-Run as your normal user on any Linux host with NVIDIA drivers (requires Rust 1.95+):
+Always from a clone of this repo — there is no crates.io crate, and the
+`spark-dashboard` name there belongs to a different project (requires Rust
+1.95+, a C compiler, Node 20+, and NVIDIA drivers):
 
 ```bash
-cargo install spark-dashboard
-sudo ~/.cargo/bin/spark-dashboard service install
+git clone https://github.com/shiftySenpai/spark-dashboard.git
+cd spark-dashboard
+./deploy/host/install.sh   # builds frontend + binary, then installs the systemd service
 systemctl status spark-dashboard
 ```
 
@@ -29,15 +35,29 @@ for the full guide, config overrides, and uninstall.
 
 ### Run with Docker
 
-Prefer containers? Run the published multi-arch image (needs the
+Prefer containers? No prebuilt image is published, so build it from the
+checkout (needs the
 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)):
 
 ```bash
-docker run --rm --gpus all --pid=host -p 3000:3000 \
+git clone https://github.com/shiftySenpai/spark-dashboard.git
+cd spark-dashboard
+cp deploy/docker/.env.docker.example .env
+# set DOCKER_GID to your host's docker group: getent group docker | cut -d: -f3
+docker compose -f deploy/docker/docker-compose.yml up -d --build
+```
+
+Compose wires host networking, GPU passthrough, the Docker socket mount, and a
+named volume for saved dashboards. With plain `docker run` you wire those
+yourself:
+
+```bash
+docker build -f deploy/docker/Dockerfile -t spark-dashboard:local .
+docker run --rm --gpus all --pid=host --network host \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v spark-dashboard-state:/var/lib/spark-dashboard \
   --group-add "$(getent group docker | cut -d: -f3)" \
-  ghcr.io/niklasfrick/spark-dashboard:latest
+  spark-dashboard:local
 ```
 
 `--group-add` puts the container in the host's `docker` group so it can read the
@@ -46,22 +66,13 @@ and engine discovery silently falls back to host processes only — containerize
 engines won't appear. The named volume keeps saved dashboards across container
 replacement; without it they die with the container.
 
-Or with Compose (host networking + GPU + socket mount preconfigured):
-
-```bash
-curl -fsSLO https://raw.githubusercontent.com/niklasfrick/spark-dashboard/main/deploy/docker/docker-compose.yml
-curl -fsSL https://raw.githubusercontent.com/niklasfrick/spark-dashboard/main/deploy/docker/.env.docker.example -o .env
-# set DOCKER_GID to your host's docker group: getent group docker | cut -d: -f3
-docker compose up -d
-```
-
 See [`deploy/docker/docker.md`](./deploy/docker/docker.md) for networking modes, GPU
 passthrough, env vars, and troubleshooting.
 
 ### Develop locally
 
 ```bash
-git clone https://github.com/niklasfrick/spark-dashboard.git
+git clone https://github.com/shiftySenpai/spark-dashboard.git
 cd spark-dashboard
 cp dev/.env.example .env           # edit with your remote host's user/host
 ./dev/dev.sh
@@ -82,8 +93,9 @@ for details on what each script does.
 - Disk and network I/O throughput
 
 **LLM Engine Monitoring** (vLLM, SGLang, llama.cpp and Infernix from their
-Prometheus metrics; Strata and its fork Basalt from their own JSON `/metrics`)
-**LLM Engine Monitoring** (vLLM, SGLang and llama.cpp via Prometheus metrics)
+Prometheus `/metrics`; Strata and its fork Basalt from their own JSON
+`/metrics`; Ollama status and loaded models only) — what each engine needs
+to emit metrics is in [Supported inference engines](#supported-inference-engines)
 - Tokens per second (generation + prompt)
 - Time to first token, inter-token latency, end-to-end latency, queue time
 - Active/queued requests, batch size
@@ -104,6 +116,14 @@ and go, and one with nothing loaded is running and idle.
 **Multi-Engine Support**
 - Run and monitor any number of inference engines side by side — each
   engine process or container is detected automatically
+- Engines on **other hosts** can be adopted by endpoint URL from Settings →
+  Engines, no restart; opt-in LAN discovery finds them from an
+  operator-listed set of targets
+- A stopped engine leaves on its own: a local engine goes about 30 seconds
+  after its process or container does, even if the port it held is now
+  answered by a different engine. An adopted endpoint instead reports
+  "stopped" until it answers again — and one still dead ten minutes later
+  is un-adopted and forgotten (its saved API key stays until you delete it)
 - Every engine panel follows the page's engine selection by default, so one
   layout works whether the host runs one engine or four
 - Pin a panel to a specific engine to watch two of them at once; a pinned
@@ -113,10 +133,14 @@ and go, and one with nothing loaded is running and idle.
   marks the provider of the model it is serving
 
 **Splunk HEC Export** (opt-in)
-- Pushes each active snapshot to a HEC endpoint in the multiple-measurement
-  metrics format; GPU events are buffered and flushed on recovery
+- Pushes each active snapshot to a HEC endpoint as Splunk metric events or as
+  plain JSON events — the mode is your choice per sample; GPU events are
+  buffered and flushed on recovery
 - Header status indicator with honest failure reasons, plus a test-connection
   probe against the in-progress (unsaved) edit
+- The repo's Splunk app ships **Spark Dashboard** (`mstats`) and **Spark
+  Dashboard (Events)** (`stats`) over the exported data — see
+  [Set up Splunk to receive the data](#set-up-splunk-to-receive-the-data)
 
 **Local logging** (opt-in, independent of HEC)
 - Keeps events in a JSONL file on this host and metric history in a local
@@ -166,6 +190,48 @@ Every panel the palette offers:
 | Engines | One engine, by endpoint | Engine, Prefill Throughput, Decode Throughput, Latency, SLO Goodput, Requests, Cache, Speculative Decoding, Inference Requests, Logs |
 | Engines | Nothing — every engine at once | All Engines |
 
+## Supported inference engines
+
+Seven engines are supported. On the local host detection needs no
+configuration — a matching process or container is found and confirmed
+against the engine's own API — and `--engine <type> --engine-url <url>`
+overrides when it doesn't (comma-separated values are paired by position;
+the same values go in `/etc/spark-dashboard/config.env` under systemd).
+
+| Engine | Metrics source | Default endpoint | What it takes to emit metrics |
+| --- | --- | --- | --- |
+| **vLLM** | Prometheus `/metrics` | `:8000` | Nothing to set — `/metrics` is served by default |
+| **SGLang** | Prometheus `/metrics` | `:30000` | Start with `--enable-metrics`. Without it the engine still shows running (status, model, GPU) and every metric panel names the flag instead of guessing |
+| **llama.cpp** (`llama-server`) | Prometheus `/metrics`, plus `/slots` for live per-request rows | `:9931` from llama.cpp v0.7.0; `:8080` on earlier releases and in the official image (the dashboard tries both when it can't read `--port`/`LLAMA_ARG_PORT`) | Start with `--metrics`. Without it `/metrics` answers `501` and the panels report metrics off. A server started with `--api-key` gates `/metrics` too — the dashboard needs the key. Time to first token, end-to-end latency, queue time and the caches stay "not reported": llama.cpp doesn't expose them |
+| **Strata** | its own JSON `/metrics` (totals + live per-job rates) | `:8095` | Nothing to set — the front (`serve/server.py`) always serves it. `strata serve --api-key` gates every route but `/health`; give the dashboard the key (it may already read it off the engine's own config — see [Engine API keys](#engine-api-keys)) |
+| **Basalt** (Strata fork) | its own JSON `/metrics` (last-12 request FIFO, counters accumulated monitor-side) | `:8080`, or the port in the JSON file named by `--config` | Nothing to set, like Strata; same `--api-key` behavior. Because the front keeps no lifetime totals, token/duration counters cover only what the dashboard watched complete |
+| **Infernix** (`infernix-serve`) | Prometheus `/metrics` (`infernix_*` prefix, real latency histograms) | `:8080` | Nothing to set — `/metrics` is served by default |
+| **Ollama** | none — it exposes no server-side metrics | `:11434` (or where `OLLAMA_HOST` binds it) | Nothing can be enabled; there is nothing to chart. The engine shows its status, the models loaded right now (name, parameter size, quantization, size) and their GPU; every metric panel bound to it says "not reported" |
+
+Engines report different metric groups by type and version, and the
+dashboard gates each panel on what the wire actually carried — an
+unreported metric reads **"not reported"** rather than a stand-in value
+([ADR-0004](./docs/adr/0004-engines-declare-what-they-report.md)).
+
+**Engines on other hosts.** Settings → **Engines** accepts an endpoint URL;
+the dashboard starts watching it on the next poll, no restart. A remote
+engine contributes inference statistics **only** — GPU, CPU and host panels
+always describe this machine, so a remote host's GPUs need the dashboard
+installed there ([ADR-0008](./docs/adr/0008-remote-engines-inference-only-and-opt-in-discovery.md)).
+Settings → **LAN discovery** sweeps an operator-named target list (GETs of
+the engines' own read-only routes, capped addresses and concurrency) and
+**proposes** findings — monitoring a finding is the same save as typing the
+URL by hand.
+
+**API keys.** An auth-gated engine (`vLLM --api-key`, `llama-server
+--api-key`, `strata serve --api-key`) is still detected and shows as
+Running; to get its metrics, give the dashboard the key — `--engine-api-key`
+(index-paired with `--engine-url`), `SPARK_DASHBOARD_PROVIDER_API_KEY` as a
+fallback, the key off the engine's own launch, or the Settings → Engines
+pane. Which routes need the key differs by engine — llama.cpp gates
+`/metrics` but not `/v1/models`, vLLM the opposite — so the per-engine
+matrix is in [docs/engine-api-keys.md](docs/engine-api-keys.md).
+
 ## Architecture
 
 ```
@@ -213,50 +279,30 @@ automatically. `.env` is gitignored — never commit it.
 
 ## Install on your Linux host
 
-The dashboard runs as a supervised `systemd` service. Two install paths; both
-build from source on the host.
-
-### Option A — via cargo (recommended)
-
-```bash
-# On the host. Requires Rust 1.95+, a C compiler (the bundled SQLite needs
-# `cc`), NVIDIA drivers, and internet access.
-cargo install spark-dashboard
-sudo ~/.cargo/bin/spark-dashboard service install
-systemctl status spark-dashboard
-```
-
-`cargo install` pulls the crate from [crates.io](https://crates.io/crates/spark-dashboard)
-and compiles it locally. `service install` copies the binary to
-`/usr/local/bin`, creates a locked-down `spark-dashboard` system user (added
-to `video`, `render`, `docker` groups for NVML and Docker access), writes the
-systemd unit, and enables it.
-
-> **Why the explicit `~/.cargo/bin/` path?** `cargo install` drops the
-> binary in `~/.cargo/bin`, which isn't on `sudo`'s sanitized `secure_path`
-> and isn't always on the user's interactive PATH either (depends on how
-> Rust was installed). Passing the absolute path makes the command work
-> regardless. After `service install` copies the binary to `/usr/local/bin`,
-> subsequent `sudo spark-dashboard …` calls (e.g. `service status`,
-> `service uninstall`) resolve normally.
-
-### Option B — from a local checkout
-
-Use this when you want to install without crates.io (audit the source,
-air-gapped install, or deploy an unreleased commit).
+The dashboard runs as a supervised `systemd` service, built from source on the
+host. There is deliberately **no crates.io crate** — the `spark-dashboard`
+crate name belongs to a different project — so install always runs from a
+clone of this repo, never `cargo install spark-dashboard`.
 
 ```bash
-# On the host. Run as your normal user — the script escalates to sudo
-# only for the systemd wiring step.
-git clone https://github.com/niklasfrick/spark-dashboard.git
+# On the host, as your normal user. Requires Rust 1.95+, a C compiler (the
+# bundled SQLite needs `cc`), Node 20+/npm, and NVIDIA drivers. The script
+# escalates to sudo only for the systemd wiring step (one password prompt).
+git clone https://github.com/shiftySenpai/spark-dashboard.git
 cd spark-dashboard
 ./deploy/host/install.sh
 ```
 
-This builds the frontend (`npm run build`) and the Rust binary
-(`cargo build --release`), then hands off to the same `service install`
-logic as Option A. You'll be prompted for your sudo password once, when
-the service is installed.
+`install.sh` builds the frontend (`npm run build`), builds the Rust binary
+(`cargo build --release`), then runs the binary's own `service install`: it
+copies the binary to `/usr/local/bin`, creates a locked-down `spark-dashboard`
+system user (added to `video`, `render`, `docker` groups for NVML and Docker
+access), writes the systemd unit, and enables it. If you already have a built
+binary, that step stands alone:
+
+```bash
+sudo ./target/release/spark-dashboard service install
+```
 
 ### Managing the service
 
@@ -269,7 +315,8 @@ sudo spark-dashboard service status       # same as `systemctl status`
 Optional overrides live in `/etc/spark-dashboard/config.env` — set
 `SPARK_DASHBOARD_PORT`, `SPARK_DASHBOARD_BIND`, `SPARK_DASHBOARD_POLL_INTERVAL`,
 `SPARK_DASHBOARD_GPU_INDEX`, `SPARK_DASHBOARD_STATE_DIR`,
-`SPARK_DASHBOARD_PROVIDER_API_KEY`, or `RUST_LOG`, then
+`SPARK_DASHBOARD_PROVIDER_API_KEY`, `SPARK_DASHBOARD_HEC` (path to the shared
+HEC config file), `SPARK_DASHBOARD_HEC_INSECURE`, or `RUST_LOG`, then
 `sudo systemctl restart spark-dashboard`.
 
 To change the port default itself (currently `3000`), edit `default_value_t`
@@ -280,15 +327,16 @@ or keep the default and override per deployment via `SPARK_DASHBOARD_PORT`
 ### Upgrade
 
 ```bash
-# Option A
-cargo install --force spark-dashboard && sudo ~/.cargo/bin/spark-dashboard service install
-
-# Option B
 cd spark-dashboard && git pull && ./deploy/host/install.sh
 ```
 
 Re-running `service install` is idempotent: it stops the service, swaps the
 binary, and starts it again, preserving `/etc/spark-dashboard/config.env`.
+Iterating on this checkout on the host that serves it, `./deploy-local.sh` is
+the short loop: it builds frontend + release binary, swaps
+`/usr/local/bin/spark-dashboard` (keeping the replaced binary as
+`spark-dashboard.previous` for rollback), restarts the service, and prints a
+health check.
 
 ### Uninstall
 
@@ -312,6 +360,11 @@ spark-dashboard service status
   -b, --bind <BIND>           Bind address [default: 0.0.0.0] [env: SPARK_DASHBOARD_BIND]
       --poll-interval <MS>    Polling interval ms [default: 1000] [env: SPARK_DASHBOARD_POLL_INTERVAL]
       --state-dir <DIR>       Directory for saved state [default: /var/lib/spark-dashboard] [env: SPARK_DASHBOARD_STATE_DIR]
+      --hec-config <FILE>     Shared HEC config file [default: /var/lib/spark-dashboard/hec.json] [env: SPARK_DASHBOARD_HEC]
+      --hec-insecure          Accept a self-signed cert from the HEC endpoint [env: SPARK_DASHBOARD_HEC_INSECURE]
+      --store-max-bytes <N>   Ceiling on the local metric store [default: 1073741824] [env: SPARK_DASHBOARD_STORE_MAX_BYTES]
+      --store-min-free-bytes <N>  Stop writing the local store below this many bytes free [default: 5368709120] [env: SPARK_DASHBOARD_STORE_MIN_FREE_BYTES]
+      --events-file-max-mb <MB>   Rotate the local events file at this size [default: 50] [env: SPARK_DASHBOARD_EVENTS_FILE_MAX_MB]
       --gpu-index <IDX>       Optional NVML GPU index to monitor [env: SPARK_DASHBOARD_GPU_INDEX]
       --simulate-gpus <N>     Append N fictive GPUs with simulated data (dev aid) [env: SPARK_DASHBOARD_SIMULATE_GPUS]
       --engine <TYPE>         Manual engine type: vllm, sglang, llamacpp, ollama, strata, infernix or basalt [env: SPARK_DASHBOARD_ENGINE]
@@ -330,7 +383,8 @@ Basalt reading its `--config` JSON for the port it serves).
 Use `--engine` and `--engine-url` to override when auto-detection doesn't work. For a host-systemd installation, put the same
 values in `/etc/spark-dashboard/config.env` as `SPARK_DASHBOARD_ENGINE` and
 `SPARK_DASHBOARD_ENGINE_URL`; comma-separated engine and URL values are paired
-by position.
+by position. What each engine needs in order to emit metrics (flags, ports,
+API keys) is tabulated in [Supported inference engines](#supported-inference-engines).
 
 SGLang publishes its metrics endpoint only when started with `--enable-metrics`;
 without it the dashboard still shows the engine's status, model and GPU, and
@@ -392,11 +446,15 @@ the instance, stored at `<state-dir>/dashboards.json`. The server keeps it as
 opaque bytes — it never parses or validates the contents, and enforces only a
 1 MiB size cap. Writes are atomic, and last write wins.
 
-The two things in it that are secrets — the HEC token and the engine API keys —
-are the one exception: they are lifted out of the document on write into their
-own `0600` files (`<state-dir>/engine-keys.json`, and the HEC token file the
-server names in its start-up log) and served back masked, so the shared layout
-file a browser round-trips never carries a credential.
+Anything host-scoped or secret is the exception: it is lifted out of the
+document on write into its own `0600` file — engine API keys
+(`<state-dir>/engine-keys.json`), adopted engine endpoints
+(`<state-dir>/engine-endpoints.json`), and the whole HEC target (the shared
+`/var/lib/spark-dashboard/hec.json`; see
+[Splunk HEC export](#splunk-hec-export-opt-in)) — and secrets are served back
+masked, so the shared layout file a browser round-trips never carries a
+credential. A second instance on the host shares the same keys, endpoints and
+HEC target regardless of its own `--state-dir`.
 
 Both deployments arrange for `<state-dir>` to be `/var/lib/spark-dashboard`, the
 binary's default:
@@ -461,6 +519,43 @@ curl -X DELETE localhost:3000/api/dashboard                # reset
 ```
 
 Unmatched paths under `/api` return `404` rather than the app shell.
+
+### Customizing dashboard panels
+
+The dashboard is not a fixed layout with toggles: every metric is a panel you
+place, and a page is whatever set of panels you put on it. Everything here is
+done in the browser and saved on the server for everyone who opens the
+instance (storage and backup: [Dashboard configuration
+API](#dashboard-configuration-api)).
+
+1. **Enter edit mode** with *Edit layout* in the header. Live motion freezes
+   while you work, so a panel never jumps mid-drag; outside edit mode panels
+   are fully interactive and never move.
+2. **Add a panel** from the palette: click a metric type and it lands in the
+   first free slot. The palette offers every per-GPU metric (utilization,
+   temperature, power, clock, memory, fan, PCIe, events), every host metric
+   (CPU, per-core heatmap, memory, disk I/O, network), every engine metric
+   (engine identity, prefill and decode throughput, latency, SLO goodput,
+   requests, cache, speculative decoding, inference requests, logs) and the
+   All-Engines overview.
+3. **Drag, resize, remove.** In edit mode drag a panel to move it, grab its
+   edge to resize it, click its frame to take it off the page.
+4. **Per-panel settings** (the panel's gear): retitle it, choose its time
+   window (5m / 10m / 15m), or **pin** it to a specific GPU or engine
+   instead of following the page. A pinned panel whose engine is gone says
+   so and keeps its place rather than silently showing a different one.
+5. **End the session** with *Save layout* or *Discard* — an unsaved session
+   can't leave silently (there's a guard on navigation).
+
+The saved page fits the viewport on desktop with no scrolling and stacks to
+one column on a phone, derived from the desktop arrangement rather than
+authored twice.
+
+Panels are not the only dial: **Pages** keeps named arrangements side by
+side, each with its own kiosk URL; **Page config** chooses what a page's
+following panels show (one model / all models / automatic); **Rotate**
+steps a wall display through the engines on its own. They are documented in
+the three sections below.
 
 ### Dashboard pages and kiosk URLs
 
@@ -637,13 +732,17 @@ Anything else in that config file is ignored.
 
 The dashboard can push its metrics into a Splunk HTTP Event Collector. The
 target — HEC URL, token, metrics index, event index, and how samples are
-encoded — lives in the shared dashboard document (the **Export settings**
-dialog), so there is nothing on the host, in `.env`, or on the CLI.
+encoded — is configured in the **Splunk HEC** tab of the gear-icon Settings
+dialog and stored in one host-wide file (`/var/lib/spark-dashboard/hec.json`
+by default, mode `0600`; path overridable with `--hec-config` /
+`SPARK_DASHBOARD_HEC`), not in the shared dashboard document. Every instance
+on the host therefore shares one target regardless of its `--state-dir`, and
+the layout document never carries the token.
 
-- **Off by default.** The exporter only runs when the document carries a
-  usable `export.hec` target; a fresh or empty document exports nothing.
+- **Off by default.** The exporter only runs when the shared file carries a
+  usable target; a fresh install exports nothing.
 - **You choose how the samples are sent** (**Metric samples** in the dialog;
-  `export.hec.metrics_mode`). Each sample is one event per reporting engine —
+  `metrics_mode` in the shared file). Each sample is one event per reporting engine —
   the engine's metrics plus the host metrics repeated in each event — never
   one event per metric:
   - **Metric events** (default) — Splunk's multiple-measurement format,
@@ -680,11 +779,11 @@ dialog), so there is nothing on the host, in `.env`, or on the CLI.
   so the index stays clean and a search answers "which hosts run which build":
 
   ```
-  sourcetype=spark_dashboard_startup spark_dashboard_version=0.14.0
+  sourcetype=spark_dashboard_startup spark_dashboard_version=0.18.0
   ```
 - **Engine container logs** (when the log viewer is enabled) are also
   forwarded to the events index as JSON events — see
-  [Log viewer](#log-viewer--enable-log-viewer-linux-only-opt-in).
+  [Log viewer](#log-viewer---enable-log-viewer-linux-only-opt-in).
 - **The status indicator reports the truth.** The header's "HEC Connection"
   badge is green while reachable and ingesting, red when the endpoint is down
   *or* rejecting data (the tooltip carries the reason — bad token, an index
@@ -704,20 +803,83 @@ curl -s -X POST localhost:3000/api/export/test \
   -H 'Content-Type: application/json' -d '{}'         # one-off connectivity event
 ```
 
-The Splunk side — minting a HEC token, the metrics index, and the
-reverse-proxy topology for reaching HEC from outside the LAN — is covered in
-[docs/splunk-hec-setup.md](docs/splunk-hec-setup.md). `Splunk-App/` ships two
-Dashboard Studio definitions over this data: **Spark Dashboard** (metric
-events, `mstats`) and **Spark Dashboard (Events)** (plain events, `stats`),
-generated from one definition by `Splunk-App/tools/to-events-mode.js`.
+#### Set up Splunk to receive the data
+
+The Splunk side needs one enabled HEC endpoint, one token, and one or two
+indexes. (For the network path — public DNS, TLS, and the reverse-proxy
+topology for reaching HEC from outside the LAN — see
+[docs/splunk-hec-setup.md](docs/splunk-hec-setup.md).)
+
+1. **Enable HEC** — *Settings → Data Inputs → HTTP Event Collector → Global
+   Settings*: enabled, port **8088**, SSL on. Then prove the path before
+   debugging tokens:
+
+   ```bash
+   curl -sk https://<splunk>:8088/services/collector/health
+   # → {"text":"HEC is healthy","code":17}   (no token needed on /health)
+   ```
+
+   Never send HEC to the 8089 management port — a `401 XML "call not properly
+   authenticated"` there is the signature of the *wrong port*, not a bad token.
+2. **Mint a token** — *New HTTP Event Collector*, source type
+   `spark_dashboard`, no indexed acknowledgements, and grant it write access
+   to both indexes below, in the app context your dashboards will live in.
+3. **Create the indexes.**
+   - **Metric events** mode needs a metrics-type index (`datatype = metric`
+     in `indexes.conf`) — the shipped dashboards query `ai-perf`. A standard
+     index *accepts* metric events and indexes nothing: `mstats` over it
+     silently returns empty.
+   - **Plain events** mode needs only an ordinary index. HEC auto-extracts
+     the flat field names (`gpu0_utilization_pct`, `tokens_per_sec`) from a
+     JSON-object event — no `props.conf` entry is required.
+   - The **Events index** (default `main`) also carries GPU fault events
+     (`sourcetype=spark_dashboard_gpu_event`), engine-model records
+     (`spark_dashboard_engine_model`), the once-per-start build record
+     (`spark_dashboard_startup`), and engine container logs when the log
+     viewer is on (`spark_dashboard_engine_log`) — in both modes.
+4. **TLS.** Splunk's 8088 answers with its self-signed certificate. Either
+   front it with a real cert (the proxy setup in the doc above) or tell the
+   dashboard to accept it: `--hec-insecure` / `SPARK_DASHBOARD_HEC_INSECURE=1`.
+5. **Point the dashboard at it** — gear icon → **Splunk HEC**: URL
+   `https://<host>:8088/services/collector`, the token, the Metrics index,
+   the Events index, and the **Metric samples** mode. *Test connection*
+   fires one event in the exact format and into the index the *unsaved*
+   choice implies, so you prove the pair before saving it.
+6. **Verify in Splunk:**
+
+   ```
+   sourcetype=spark_dashboard_startup                          # build stamp landed
+   | mstats avg(tokens_per_sec) WHERE index=ai-perf AND inference_engine=vllm
+   sourcetype=spark_dashboard | stats avg(tokens_per_sec) by model    # plain-events mode
+   ```
+
+   `curl -s localhost:3000/api/export-status` answers from the exporter side;
+   the header's HEC badge reports the same truth.
+
+**The shipped Splunk app.** `Splunk-App/` is an installable app with two
+Dashboard Studio 3.0 dashboards over this data: **Spark Dashboard** — a
+rebuild of the web UI (`mstats` over the metrics index) — and **Spark
+Dashboard (Events)** (`stats` over plain events), the twin *generated* from
+the canonical definition by `Splunk-App/tools/to-events-mode.js` so the two
+cannot drift. Install:
+
+```bash
+cp -r Splunk-App/app/spark_dashboard $SPLUNK/etc/apps/
+# or upload Splunk-App/spark_dashboard.tgz via Settings → Manage Apps →
+# Install app from file — required on supervisor/node-arch builds, where
+# apps dropped into etc/apps/ do not self-register
+$SPLUNK/bin/splunk restart   # conf reload is not sufficient on 10.4 node-arch
+```
+
+Full notes, generators, and the perf history:
+[`Splunk-App/README.md`](./Splunk-App/README.md).
 
 ### Local logging (opt-in)
 
 Splunk is not the only place this data can go. Two **local** sinks write to this
-host's state directory instead, and each is switched on separately — the same
-"Settings → Local logging" dialog that governs HEC, in its own section. Nothing
-is written until a sink is switched on: a fresh instance creates no files at all
-and matches upstream's behaviour exactly.
+host's state directory instead, and each is switched on separately — the
+**Local logging** tab of the same Settings dialog. Nothing is written until a
+sink is switched on: a fresh instance creates no files at all.
 
 - **Events file** — `events.jsonl`, one JSON object per line, in the same
   envelope HEC gets (minus the index, since it is not routed anywhere):
@@ -818,10 +980,17 @@ proxy is transparent — no code changes between dev and production.
 
 ## Releases
 
-Releases are cut from `main` via [release-please](https://github.com/googleapis/release-please) —
-conventional commits drive the version bump, merging the release PR tags
-`vX.Y.Z` and triggers `cargo publish` to crates.io. `main` always reflects
-the latest stable version; see [CHANGELOG.md](./CHANGELOG.md) for release notes.
+Releases are cut by hand from `main` — there is no release automation and
+**no crates.io publish**. Conventional-commit types decide the number
+(`feat` minor, `fix` patch, `feat!:` / `BREAKING CHANGE:` minor; the project
+stays on `0.x`, so a minor bump promises nothing and breaking changes are
+spelled out in the release notes' BREAKING CHANGES section instead).
+A `chore(release): <version>` commit moves every version field in step, the
+tag is `spark-dashboard-vX.Y.Z`, and the
+[GitHub Releases](https://github.com/shiftySenpai/spark-dashboard/releases)
+are the changelog. [CHANGELOG.md](./CHANGELOG.md) is the historical record
+from the release-please era up to 0.16.0. Deploying a release to the serving
+host is `./deploy-local.sh`.
 
 ## Testing
 
@@ -899,7 +1068,12 @@ real NVML/procfs parsing on Linux, with compile-time stubs on other platforms.
 │   └── README.md               Operator docs
 ├── docs/
 │   ├── adr/                    Architecture decision records
-│   └── agents/                 Agent-facing workflow docs
+│   ├── agents/                 Agent-facing workflow docs
+│   ├── splunk-hec-setup.md     HEC endpoint, token, index, TLS & proxy guide
+│   └── engine-api-keys.md      Per-engine matrix of which routes need a key
+├── Splunk-App/                 Installable Splunk app: the two Dashboard
+│                               Studio dashboards + generators that keep the
+│                               events twin, views and .tgz in step
 ├── CONTEXT.md                  Domain glossary, and what is out of scope
 ├── LICENSE                     MIT
 ├── CONTRIBUTING.md

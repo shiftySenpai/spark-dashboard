@@ -2,10 +2,11 @@
 //!
 //! Strata's front (`serve/server.py`) exposes a purpose-built JSON `/metrics`
 //! — lifetime totals, live per-job rates, and speculative-decode counters —
-//! alongside llama.cpp-style `/health` and an OpenAI-style `/v1/models`.
-//! Unlike vLLM and llama.cpp there is nothing to diff or derive here: every
-//! field the dashboard shows is already computed engine-side, so this adapter
-//! is a mapping, not a derivation.
+//! alongside llama.cpp-style `/health` and an OpenAI-style `/v1/models`. The
+//! adapter is nearly all mapping. The one derivation is the decode rate from
+//! the generation-token counter (see `get_metrics`): Strata's own live rates
+//! exist only while a request is generating, so prefill and idle would read as
+//! no throughput at all rather than as zero.
 //!
 //! Two engine-side facts carried in the mapping:
 //! * `totals` settle at request completion (the front settles a request's
@@ -18,6 +19,7 @@
 //!   "generating", …), so `active_requests` is 0/1 — Strata generates one
 //!   job at a time and reports the backlog in `live.queued`.
 
+use super::common::CounterRate;
 use super::{
     EngineAdapter, EngineMetrics, EngineStatus, EngineType, MetricGroup, ModelInfo,
     ModelMetadataError, ModelResolution, RecentRequest,
@@ -26,7 +28,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct StrataAdapter {
     client: reqwest::Client,
@@ -46,6 +48,10 @@ pub struct StrataAdapter {
     /// so `last_time` marks what was already emitted; a newest `time` below
     /// it means the engine restarted and its history is new again.
     pending: Mutex<StrataPending>,
+    /// Decode tokens/s and its running mean, from the generated-token counter's
+    /// delta between polls — what fills the live and average rates when Strata's
+    /// own per-job rates are `null` (see `get_metrics`).
+    gen_rate: Mutex<CounterRate>,
 }
 
 #[derive(Default)]
@@ -67,6 +73,7 @@ impl StrataAdapter {
             api_key,
             served_model,
             pending: Mutex::new(StrataPending::default()),
+            gen_rate: Mutex::default(),
         }
     }
 
@@ -178,6 +185,20 @@ struct StrataLive {
     prefill_tok_s_mean: Option<f64>,
 }
 
+/// Fall back to the counter-derived decode rates where Strata's own live rates
+/// are absent, so the panel reads 0.0 tok/s through a prefill instead of a
+/// dash, and its average holds the last value that measured throughput while
+/// nothing decodes. A negative delta means the engine dropped in-flight tokens
+/// it had already counted (a cancelled request), so it is not shown.
+fn fill_decode_rates(metrics: &mut EngineMetrics, rate: Option<f64>, mean: Option<f64>) {
+    if metrics.tokens_per_sec.is_none() {
+        metrics.tokens_per_sec = rate.filter(|rate| *rate >= 0.0);
+    }
+    if metrics.avg_tokens_per_sec.is_none() {
+        metrics.avg_tokens_per_sec = mean;
+    }
+}
+
 /// Map the JSON reply onto the shared `EngineMetrics` shape. Fields Strata
 /// has no source for (KV usage, histograms, queue time, preemptions, batch
 /// size) stay `None` so the UI hides them.
@@ -280,6 +301,11 @@ impl EngineAdapter for StrataAdapter {
     /// all; upstream added them later. The front fills neither field, so
     /// claiming the group would leave a tile reading "warming up" forever,
     /// which is the exact failure ADR-0004 exists to prevent.
+    ///
+    /// `TpotMean` is claimed: the front does fill it — `decode_ms / output_tokens`
+    /// from the lifetime totals, the same number `inter_token_latency_ms` carries
+    /// — and its group is also what carries `per_request_tps`, the per-request
+    /// decode throughput. Leaving it out dashed that tile mid-decode.
     fn metric_groups(&self) -> BTreeSet<MetricGroup> {
         let mut groups = MetricGroup::all();
         for group in [
@@ -291,7 +317,6 @@ impl EngineAdapter for StrataAdapter {
             MetricGroup::TtftPercentiles,
             MetricGroup::E2ePercentiles,
             MetricGroup::ItlPercentiles,
-            MetricGroup::TpotMean,
             MetricGroup::TpotPercentiles,
         ] {
             groups.remove(&group);
@@ -383,14 +408,32 @@ impl EngineAdapter for StrataAdapter {
         let reply: StrataMetricsReply = resp.json().await.ok()?;
         // Cache the per-request history for `get_recent_requests`; the FIFO
         // arrives with the same poll, no extra request needed.
-        let mut pending = self
-            .pending
+        {
+            let mut pending = self
+                .pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (rows, newest) = map_requests(&reply.requests, pending.last_time);
+            pending.rows = rows;
+            pending.last_time = newest;
+        }
+
+        let mut metrics = map_metrics(reply);
+        // The counter is the same figure the Tokens panel wears — settled totals
+        // plus the in-flight job — so it moves token by token and its delta is a
+        // real rate. Without this the Decode Throughput panel is dashed for the
+        // whole of a long prefill: a 30K-token prompt reads for tens of seconds
+        // but generates for a couple, and both states report `tok_s: null`.
+        let (rate, mean) = self
+            .gen_rate
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let (rows, newest) = map_requests(&reply.requests, pending.last_time);
-        pending.rows = rows;
-        pending.last_time = newest;
-        Some(map_metrics(reply))
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .observe(
+                metrics.total_generation_tokens.map(|v| v as f64),
+                Instant::now(),
+            );
+        fill_decode_rates(&mut metrics, rate, mean);
+        Some(metrics)
     }
 
     async fn get_recent_requests(&self) -> Vec<RecentRequest> {
@@ -712,7 +755,6 @@ mod tests {
             MetricGroup::TtftPercentiles,
             MetricGroup::E2ePercentiles,
             MetricGroup::ItlPercentiles,
-            MetricGroup::TpotMean,
             MetricGroup::TpotPercentiles,
         ] {
             assert!(!groups.contains(&absent), "no field feeds {absent:?}");
@@ -725,12 +767,102 @@ mod tests {
             MetricGroup::SpeculativeDecoding,
             MetricGroup::TtftMean,
             MetricGroup::ItlMean,
+            // `tpot_ms` and the `per_request_tps` derived from it — the Decode
+            // Throughput panel's per-request tile.
+            MetricGroup::TpotMean,
         ] {
             assert!(
                 groups.contains(&present),
                 "metrics are computed for {present:?}"
             );
         }
-        assert_eq!(groups.len() + 10, MetricGroup::ALL.len());
+        assert_eq!(groups.len() + 9, MetricGroup::ALL.len());
+    }
+
+    /// A Strata mid-prefill: it reports no live decode rate at all, and that
+    /// was the whole story, so the Decode Throughput panel dashed through the
+    /// tens of seconds a long prompt takes to read.
+    fn prefill_metrics() -> EngineMetrics {
+        map_metrics(reply(
+            r#"{"totals": {"requests": 4, "prompt_tokens": 30000, "reused": 0,
+                           "output_tokens": 800, "prompt_ms": 9000.0, "decode_ms": 4000.0,
+                           "drafts_offered": 0, "drafts_accepted": 0},
+                 "live": {"state": "reading", "queued": 0, "generated": 0,
+                          "prompt_read": 12000, "tok_s": null, "tok_s_mean": null,
+                          "prefill_tok_s_mean": 1300.0}}"#,
+        ))
+    }
+
+    #[test]
+    fn counter_delta_fills_a_blank_decode_rate() {
+        let mut m = prefill_metrics();
+        assert_eq!(m.tokens_per_sec, None);
+        assert_eq!(m.avg_tokens_per_sec, None);
+        // A prefill moves no output tokens, so the live figure is a zero that
+        // reads as zero; the mean keeps the last rate that measured throughput.
+        fill_decode_rates(&mut m, Some(0.0), Some(112.5));
+        assert_eq!(m.tokens_per_sec, Some(0.0));
+        assert_eq!(m.avg_tokens_per_sec, Some(112.5));
+    }
+
+    #[test]
+    fn strata_own_live_rate_wins_over_the_delta() {
+        let mut m = map_metrics(reply(BASE));
+        fill_decode_rates(&mut m, Some(0.0), Some(10.0));
+        assert_eq!(m.tokens_per_sec, Some(160.7));
+        assert_eq!(m.avg_tokens_per_sec, Some(158.2));
+    }
+
+    #[test]
+    fn a_dropped_inflight_count_is_not_reported_as_negative_throughput() {
+        let mut m = prefill_metrics();
+        fill_decode_rates(&mut m, Some(-40.0), None);
+        assert_eq!(m.tokens_per_sec, None);
+        assert_eq!(m.avg_tokens_per_sec, None);
+    }
+
+    /// The operator's bug, end to end: a Strata that spends most of its time
+    /// prefilling showed no decode throughput whatsoever, because the only
+    /// source was `live.tok_s` and that is `null` outside generation. Two
+    /// scrapes whose generation counter moved have to put a figure on the panel
+    /// even while the engine itself reports nothing.
+    #[tokio::test]
+    async fn prefill_between_scrapes_still_reports_decode_throughput() {
+        use axum::routing::get;
+        use axum::Router;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static SETTLED: AtomicU64 = AtomicU64::new(1000);
+        async fn metrics() -> String {
+            let output = SETTLED.fetch_add(50, Ordering::SeqCst);
+            format!(
+                r#"{{"totals": {{"requests": 4, "prompt_tokens": 30000, "reused": 0,
+                       "output_tokens": {output}, "prompt_ms": 9000.0, "decode_ms": 4000.0,
+                       "drafts_offered": 0, "drafts_accepted": 0}},
+                      "live": {{"state": "reading", "queued": 0, "generated": 0,
+                               "prompt_read": 12000, "tok_s": null, "tok_s_mean": null,
+                               "prefill_tok_s_mean": 1300.0}}}}"#
+            )
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/metrics", get(metrics)))
+                .await
+                .unwrap();
+        });
+        let adapter =
+            StrataAdapter::new(reqwest::Client::new(), format!("http://{addr}"), None, None);
+
+        // The first scrape has nothing to difference against; the second sees
+        // 50 more generated tokens while `tok_s` stays null.
+        assert_eq!(adapter.get_metrics().await.unwrap().tokens_per_sec, None);
+        let second = adapter.get_metrics().await.unwrap();
+        assert!(
+            second.tokens_per_sec.is_some_and(|v| v > 0.0),
+            "a moving counter must read as throughput, not a dash"
+        );
+        assert!(second.avg_tokens_per_sec.is_some_and(|v| v > 0.0));
     }
 }

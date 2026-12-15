@@ -708,6 +708,11 @@ pub struct EngineState {
     pub last_seen: Instant,
     pub status: EngineStatus,
     pub stopped_at: Option<Instant>,
+    /// The most recent detection tick that saw this engine's process or
+    /// container. `None` for rows seeded without detection (adopted endpoints,
+    /// startup overrides) — those are monitored on the operator's word and are
+    /// judged by their own probe, never by detection's absence.
+    pub last_detected: Option<Instant>,
     pub deployment_mode: DeploymentMode,
     /// Last successfully resolved model info. Reused every poll tick instead of
     /// re-hitting `/v1/models`; invalidated on engine restart.
@@ -743,8 +748,13 @@ impl EngineState {
             model_hint: None,
             consecutive_failures: 0,
             last_seen: Instant::now(),
-            status: EngineStatus::Running,
+            // Not Running: nothing has answered this endpoint yet, and a row
+            // that reads green before its first probe is a lie the header
+            // chips pay for on every re-registration. The first successful
+            // probe flips it.
+            status: EngineStatus::Stopped,
             stopped_at: None,
+            last_detected: None,
             deployment_mode,
             cached_model: None,
             model_metadata_error: None,
@@ -965,14 +975,42 @@ impl EngineState {
     }
 }
 
+/// How long detection must have stopped reporting a row whose endpoint a
+/// second row also claims before that row counts as misattached. Same 30 s
+/// as the Stopped grace, so a restart blip re-attaches the row when the
+/// process comes back rather than churning it.
+const MISATTACHED_GRACE: Duration = Duration::from_secs(30);
+
+/// How long an adopted endpoint is reported Stopped before the dashboard
+/// un-adopts it on its own. An engine restarted inside the window is watched
+/// as before with nothing lost; one still down past it was adopted for an
+/// engine that is not coming back, and its chip would never leave on its own.
+const DEAD_ADOPTED_FORGET_AFTER: Duration = Duration::from_secs(600);
+
+/// Whether one poll tick keeps a row in the engine map.
+///
+/// - `seeded`: the operator registered this exact type on this exact endpoint
+///   (`--engine-url` or a Settings adoption), so no detection result argues
+///   the row away — it reports Stopped until it answers again, and only the
+///   forget window retires it (the caller un-adopts before retaining).
+/// - `stopped_too_long`: past the 30 s grace after three failed probes.
+/// - `misattached`: a second row claims the same endpoint and detection lost
+///   this row's engine long ago — the healthy probe keeping this row is the
+///   *other* engine answering. A server on `:8080` that once served Basalt
+///   and now serves Infernix answers Basalt's `/health` just the same, and
+///   without this the old row stays green forever.
+fn should_keep_row(seeded: bool, stopped_too_long: bool, misattached: bool) -> bool {
+    seeded || !(stopped_too_long || misattached)
+}
+
 /// Register every adopted endpoint that this detection pass did not report, and
 /// return how many were new.
 ///
 /// Detection sees engines running as this user on this host, and `--engine-url`
 /// registers one only at startup, so an engine on another box was unreachable
 /// without a restart. Adopted endpoints are re-read every tick, which is what
-/// makes a Settings save start polling within seconds — and what brings an engine
-/// back after the grace period removed it while it was down.
+/// makes a Settings save start polling within seconds — and what re-registers
+/// an endpoint that was auto-forgotten while down and adopted again later.
 ///
 /// An endpoint `seen` this pass is detection's, under whatever type its API
 /// answered as: an operator who adopted a vLLM-shaped server that is really
@@ -1216,7 +1254,10 @@ fn adopt_container(state: &mut EngineState, container_id: Option<&str>) -> bool 
 /// 3. Resolves model info from `/v1/models` only on first success, then reuses
 ///    the cached value — re-resolving on engine restart or every 10 minutes
 ///    as a safety net (model identity is static for a running engine)
-/// 4. Maintains grace period state (3 failures -> Stopped, 30s -> removed)
+/// 4. Maintains row lifecycle: 3 failures -> Stopped; a row goes away 30 s after
+///    detection stopped reporting it (or, if the operator adopted it, 10 min
+///    after it died — then it is un-adopted for real, see
+///    [`DEAD_ADOPTED_FORGET_AFTER`])
 /// 5. Writes current snapshots into the shared `Arc<RwLock<Vec<EngineSnapshot>>>`
 /// 6. Registers every endpoint the operator adopted (see
 ///    [`endpoints`]), which is how an engine on another host gets polled at all
@@ -1226,6 +1267,7 @@ pub async fn engine_collector_loop(
     api_keys: ApiKeyResolver,
     document_keys: SharedEngineKeys,
     adopted: SharedAdoptedEndpoints,
+    endpoints_path: std::path::PathBuf,
 ) {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
@@ -1243,6 +1285,15 @@ pub async fn engine_collector_loop(
             sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::OnlyIfNotSet),
         ));
     let mut engine_map: HashMap<(EngineType, String), EngineState> = HashMap::new();
+
+    // The startup `--engine-url` registrations, remembered as keys `retain`
+    // must never evict: what the operator named at boot is monitored until
+    // this process restarts, even if it never answers. (Overrides cannot be
+    // un-adopted at runtime — a restart is their removal.)
+    let override_keys: std::collections::HashSet<(EngineType, String)> = overrides
+        .iter()
+        .map(|ov| (ov.engine_type.clone(), ov.endpoint.clone()))
+        .collect();
 
     // Seed manual overrides into the engine map at startup (D-12)
     for ov in &overrides {
@@ -1318,6 +1369,9 @@ pub async fn engine_collector_loop(
                     // Refresh the PID set every detection tick — engines
                     // restart and fork workers over their lifetime.
                     state.pids = d.pids.clone();
+                    // Detection vouches for this row's *type* on this tick:
+                    // it saw the process or container, not just the port.
+                    state.last_detected = Some(Instant::now());
 
                     if adopt_container(state, d.container_id.as_deref()) {
                         tracing::info!(
@@ -1422,8 +1476,79 @@ pub async fn engine_collector_loop(
                     }
                 }
 
-                // Remove engines that have exceeded the 30-second grace period
-                engine_map.retain(|_key, state| !state.should_remove());
+                // A dead endpoint the operator adopted is an answered
+                // question — "watch this" — so the 30 s grace does not evict
+                // its row; it keeps reporting Stopped until it answers again.
+                // What the loop does instead is forget: an endpoint still dead
+                // past the window was adopted for an engine that is not coming
+                // back, and only the operator can un-adopt it today, so its
+                // chip never left on its own. Un-adopt for real — file as
+                // well as memory — so a restart cannot resurrect the chip.
+                let forget_now: Vec<String> = {
+                    let adopted_now = adopted.read().await;
+                    engine_map
+                        .iter()
+                        .filter(|((engine_type, endpoint), state)| {
+                            adopted_now.get(endpoint) == Some(engine_type)
+                                && state
+                                    .stopped_at
+                                    .is_some_and(|since| since.elapsed() > DEAD_ADOPTED_FORGET_AFTER)
+                        })
+                        .map(|((_type, endpoint), _state)| endpoint.clone())
+                        .collect()
+                };
+                if !forget_now.is_empty() {
+                    let mut updated = adopted.read().await.clone();
+                    for endpoint in &forget_now {
+                        updated.remove(endpoint);
+                    }
+                    let written = if updated.is_empty() {
+                        endpoints::clear_adopted(&endpoints_path).await
+                    } else {
+                        endpoints::save_adopted(&endpoints_path, &updated).await
+                    };
+                    if written.is_ok() {
+                        *adopted.write().await = updated;
+                        for endpoint in &forget_now {
+                            tracing::info!(
+                                "Un-adopted {endpoint}: stopped answering and never came back"
+                            );
+                        }
+                    } else {
+                        // Nothing is forgotten — the file keeps the adoption,
+                        // so the row honestly says Stopped and the next tick
+                        // retries the write.
+                        tracing::warn!(
+                            "Could not persist un-adopting {} endpoint(s) to {}: {written:?}",
+                            forget_now.len(),
+                            endpoints_path.display(),
+                        );
+                    }
+                }
+
+                // Endpoints claimed by more than one engine-type row are
+                // contested: something moved in behind the older row, whose
+                // healthy probe is the new server answering (`should_keep_row`).
+                let contested: std::collections::HashSet<String> = {
+                    let mut seen_once = std::collections::HashSet::new();
+                    let mut seen_twice = std::collections::HashSet::new();
+                    for (_type, endpoint) in engine_map.keys() {
+                        if !seen_once.insert(endpoint.clone()) {
+                            seen_twice.insert(endpoint.clone());
+                        }
+                    }
+                    seen_twice
+                };
+                let adopted_now = adopted.read().await;
+                engine_map.retain(|key, state| {
+                    let seeded = override_keys.contains(key)
+                        || adopted_now.get(&key.1) == Some(&key.0);
+                    let misattached = contested.contains(&key.1)
+                        && state
+                            .last_detected
+                            .is_none_or(|seen| seen.elapsed() > MISATTACHED_GRACE);
+                    should_keep_row(seeded, state.should_remove(), misattached)
+                });
 
                 // Write updated snapshots to shared state
                 let mut lock = shared_snapshots.write().await;
@@ -1684,6 +1809,36 @@ mod tests {
         s.record_probe_result(true);
         assert!(s.cached_model.is_some());
         assert!(!s.should_fetch_model());
+    }
+
+    /// A row is not kept because something answers it: the truth table for
+    /// one retain pass of a poll tick.
+    #[test]
+    fn rows_are_dropped_when_the_stopped_grace_or_a_claimed_endpoint_says_so() {
+        assert!(should_keep_row(true, true, true)); // the operator named it: kept
+        assert!(!should_keep_row(false, true, false)); // past the Stopped grace
+        assert!(!should_keep_row(false, false, true)); // another engine owns the port now
+        assert!(should_keep_row(false, false, false)); // plain live engine
+    }
+
+    /// A dead endpoint reports Stopped from its first tick, not Running on
+    /// the strength of nothing having disproved it yet — the shape the header
+    /// chips took on every re-registration of an endpoint that was down.
+    #[tokio::test]
+    async fn an_engine_nothing_has_ever_answered_never_reports_running() {
+        let mut s = EngineState::new(
+            Box::new(ScriptedAdapter {
+                health: Arc::new(std::sync::Mutex::new(EngineStatus::Error(
+                    "connection refused".into(),
+                ))),
+                model_asks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            }),
+            DeploymentMode::Native,
+        );
+        assert_eq!(s.status, EngineStatus::Stopped);
+        for _ in 0..3 {
+            assert_eq!(s.poll().await.status, EngineStatus::Stopped);
+        }
     }
 
     /// An adapter whose health the test sets tick by tick, counting how often

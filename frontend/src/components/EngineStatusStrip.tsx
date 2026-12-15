@@ -40,7 +40,11 @@ export function EngineStatusStrip() {
             : `${engineDisplayName(engine.engine_type)} — ${ROW_STATE_WORD[state]} (${engine.endpoint})`
         return (
           <div
-            key={engine.endpoint}
+            // Type as well as endpoint: two engine types can answer one
+            // server (`:8080` serving both an Infernix and a stale Basalt
+            // row), and two chips keyed by the same URL are a React
+            // duplicate-key collision, not a list of two facts.
+            key={`${engine.engine_type}:${engine.endpoint}`}
             title={tooltip}
             className="flex items-center gap-1.5 border border-white/[0.06] rounded-md px-2 py-1"
           >

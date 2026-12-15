@@ -71,6 +71,23 @@ describe('the header’s engine chips', () => {
     expect(screen.getByTitle('vLLM — port closed')).toBeInTheDocument()
   })
 
+  it('names both engines when two types answer one endpoint', () => {
+    // One `:8080` server can be claimed by two rows — an adopted Infernix and
+    // a row left behind by a Basalt that once held the port. Keyed by URL
+    // alone, the second chip collided with the first and one silently went
+    // missing from a list the operator reads as "what is on this host".
+    snapshot.current = {
+      engines: [
+        engine('http://localhost:8080', { engine_type: 'Infernix' }),
+        engine('http://localhost:8080', { engine_type: 'Basalt' }),
+      ],
+    } as unknown as MetricsSnapshot
+    render(<EngineStatusStrip />)
+
+    expect(screen.getByTitle('Infernix — serving (http://localhost:8080)')).toBeInTheDocument()
+    expect(screen.getByTitle('Basalt — serving (http://localhost:8080)')).toBeInTheDocument()
+  })
+
   it('disappears when there is no engine to name', () => {
     const { container } = render(<EngineStatusStrip />)
     expect(container).toBeEmptyDOMElement()

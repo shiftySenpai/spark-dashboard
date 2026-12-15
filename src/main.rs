@@ -401,6 +401,9 @@ async fn run_server_inner(args: RunArgs) -> Result<(), Box<dyn std::error::Error
         api_keys,
         engine_keys.clone(),
         engine_endpoints.clone(),
+        // The collector un-adopts dead endpoints itself (auto-forget), and
+        // that has to reach the same host-wide file the HTTP server writes.
+        engine_endpoints_path.clone(),
     ));
 
     // Pass engine_state to metrics collector so it includes engines in snapshots

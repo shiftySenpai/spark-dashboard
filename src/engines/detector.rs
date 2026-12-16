@@ -596,6 +596,23 @@ fn classify_container(names: &[String], image: &str, command: &str) -> Option<Co
     }
 }
 
+/// What a container's `docker top` rows say it runs, when its image,
+/// entrypoint and name all miss — the fallback of
+/// [`detect_docker_engines`]. Each row is judged by the rule a host process
+/// is judged by (`engine_of_command`: the binary being run, not a name
+/// somebody chose), and trusted as strongly as image evidence: a fork's
+/// branding can rename the repository and a wrapper can hide argv[0], but
+/// the process list says `llama-server` in the engine's own name.
+#[cfg(any(target_os = "linux", test))]
+fn class_from_processes(commands: &[String]) -> Option<ContainerClass> {
+    commands.iter().find_map(|row| {
+        engine_of_command(row.split_whitespace()).map(|engine_type| ContainerClass {
+            engine_type,
+            strong_signal: true,
+        })
+    })
+}
+
 /// The endpoint to probe a container's vLLM on, and whether the port had to be
 /// assumed.
 ///
@@ -1765,28 +1782,6 @@ pub async fn detect_docker_engines() -> Vec<DetectedEngine> {
             .unwrap_or_default()
             .to_lowercase();
 
-        // The image and the container's entrypoint are trustworthy signals on
-        // their own. A container *name* is not: names are operator-chosen and
-        // commonly include an engine name for unrelated sidecars (a reverse
-        // proxy called "vllm-proxy"), so a name match is only a candidate —
-        // confirmed below by finding an actual engine process inside it.
-        //
-        // The name has to count for something, though: a container built from a
-        // private image, started with `sleep infinity` and given vLLM by hand is
-        // otherwise invisible to the dashboard entirely, however plainly it is
-        // named.
-        let Some(class) = classify_container(
-            container.names.as_deref().unwrap_or_default(),
-            &image,
-            &command,
-        ) else {
-            continue;
-        };
-        let ContainerClass {
-            engine_type,
-            strong_signal,
-        } = class;
-
         let container_id = container.id.as_deref().unwrap_or_default();
 
         // The processes running inside the container, via `docker top`. Its
@@ -1798,6 +1793,9 @@ pub async fn detect_docker_engines() -> Vec<DetectedEngine> {
         // networking + `sleep infinity` containers), since
         // `container.command` is just the container's *entrypoint* and often
         // omits the child vllm-serve args.
+        //
+        // They are also read for containers nothing else classifies: they
+        // decide those alone (see `class_from_processes`).
         let mut pids: Vec<u32> = Vec::new();
         let mut commands: Vec<String> = Vec::new();
         if !container_id.is_empty() {
@@ -1814,6 +1812,36 @@ pub async fn detect_docker_engines() -> Vec<DetectedEngine> {
         }
         pids.sort_unstable();
         pids.dedup();
+
+        // The image and the container's entrypoint are trustworthy signals on
+        // their own. A container *name* is not: names are operator-chosen and
+        // commonly include an engine name for unrelated sidecars (a reverse
+        // proxy called "vllm-proxy"), so a name match is only a candidate —
+        // confirmed below by finding an actual engine process inside it.
+        //
+        // The name has to count for something, though: a container built from a
+        // private image, started with `sleep infinity` and given vLLM by hand is
+        // otherwise invisible to the dashboard entirely, however plainly it is
+        // named.
+        //
+        // Failing all three signals, the process rows decide on their own.
+        // An entrypoint is often a wrapper (`/bin/sh -c "exec /app/llama-server
+        // …"`), which hides the engine behind the shell's argv[0], and a fork
+        // image can spell the engine's name into a word none of the spellings
+        // knows (`llamampere`) — yet what the container actually runs is
+        // llama-server, under its own name, where no branding can hide it.
+        let Some(class) = classify_container(
+            container.names.as_deref().unwrap_or_default(),
+            &image,
+            &command,
+        )
+        .or_else(|| class_from_processes(&commands)) else {
+            continue;
+        };
+        let ContainerClass {
+            engine_type,
+            strong_signal,
+        } = class;
 
         // A container that only matched by name has to prove itself. Nothing
         // that merely calls itself an engine becomes an engine.
@@ -2690,6 +2718,46 @@ mod tests {
         assert!(!named.strong_signal);
 
         assert!(classify_container(&["sidecar".to_string()], "", "nginx").is_none());
+    }
+
+    /// A fork container nothing can name: the image spells the engine into a
+    /// portmanteau, the entrypoint is a `/bin/sh -c exec` wrapper (so argv[0]
+    /// is the shell, not the server), and the name is a model slug. Only the
+    /// process rows — read from `docker top` — say what it runs.
+    #[test]
+    fn a_wrapper_container_is_classified_by_what_it_runs() {
+        assert_eq!(
+            classify_container(
+                &["llamampere-rebel-35b-lan-1".to_string()],
+                "ghcr.io/jakeatx/llamampere:server-cuda12-v0.9.0.2",
+                r#"/bin/sh ["exec /app/llama-server $llama_args"]"#,
+            ),
+            None,
+        );
+        let rows = vec![
+            "/bin/sh -c exec /app/llama-server $LLAMA_ARGS".to_string(),
+            "/app/llama-server -m /models/x.gguf --alias x".to_string(),
+        ];
+        assert_eq!(
+            class_from_processes(&rows),
+            Some(ContainerClass {
+                engine_type: EngineType::LlamaCpp,
+                strong_signal: true,
+            }),
+        );
+    }
+
+    /// Processes are judged, not guessed: a container of sidecars and `sleep`
+    /// stays invisible, exactly as the host process scan refuses the same
+    /// rows.
+    #[test]
+    fn processes_that_run_no_server_classify_as_nothing() {
+        let rows = vec![
+            "node /app/sidecar.js".to_string(),
+            "sleep infinity".to_string(),
+            "tail -f /var/log/vllm.log".to_string(),
+        ];
+        assert_eq!(class_from_processes(&rows), None);
     }
 
     /// Without image evidence, an SGLang launch command wins: a vLLM-ish

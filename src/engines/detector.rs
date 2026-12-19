@@ -295,7 +295,8 @@ fn absorb_container_processes(
 ///     (`.../engine/strata`, `.../bin/basalt`) and the Python front's
 ///     `--engine strata` / `--engine-bin …/bin/basalt` value. A `.basalt` model
 ///     path or a `basalt_config.json` names neither binary, so only the binary
-///     claims the engine.
+///     claims the engine. rustingstrata — Strata's Rust server, the same
+///     engine type on a different wire — claims it by its own program name.
 ///   * Infernix is one native binary (`infernix-serve`); it
 ///     descends from NInfer and reads `.infernix`/`.ninfer` artifacts, so it is
 ///     no more a llama.cpp engine than Strata is.
@@ -324,6 +325,10 @@ fn server_named_by(arg: &str) -> Option<EngineType> {
         // Strata paths, and the fork is the more specific claim.
         Some(EngineType::Basalt)
     } else if arg == "strata" || arg.ends_with("/strata") {
+        Some(EngineType::Strata)
+    } else if is_rustingstrata_program(arg) {
+        // rustingstrata is Strata's Rust server: the same engine type, and
+        // `strata::StrataAdapter` tells the two `/metrics` wires apart.
         Some(EngineType::Strata)
     } else if arg == "infernix-serve" || arg.ends_with("/infernix-serve") {
         Some(EngineType::Infernix)
@@ -1177,6 +1182,14 @@ fn engines_from_processes(
         let Some(engine_type) = engine_type else {
             continue;
         };
+        // rustingstrata — Strata's Rust server, claimed as Strata — launches
+        // differently from the Python front: its address is `--addr`, its
+        // default port is its own, and `--api-key` defaults to
+        // `$STRATA_API_KEY`.
+        let rusting = engine_type == EngineType::Strata
+            && cmd
+                .first()
+                .is_some_and(|arg| is_rustingstrata_program(&arg.to_string_lossy()));
         let (endpoint, fallback_endpoints, served_model) = match engine_type {
             EngineType::Ollama => {
                 let value = env_of(pid, "OLLAMA_HOST");
@@ -1218,13 +1231,26 @@ fn engines_from_processes(
                 (endpoint, Vec::new(), served_model)
             }
             EngineType::Strata | EngineType::Basalt | EngineType::Infernix => {
-                let default_endpoint = format!("http://localhost:{}", default_port(&engine_type));
-                // A Basalt front keeps its port in the `--config` JSON instead
-                // of passing `--port`, so the command line alone would leave it
-                // on llama-server's 8080.
-                let endpoint = basalt_config_endpoint(&engine_type, cmd, pid)
-                    .or_else(|| parse_endpoint_from_args(cmd, &default_endpoint))
-                    .unwrap_or(default_endpoint);
+                // rustingstrata listens on its `--addr` default, not the
+                // front's 8095.
+                let default_endpoint = if rusting {
+                    "http://localhost:8080".to_string()
+                } else {
+                    format!("http://localhost:{}", default_port(&engine_type))
+                };
+                let endpoint = if rusting {
+                    let args: Vec<_> = cmd.iter().map(|arg| arg.to_string_lossy()).collect();
+                    rustingstrata_addr_port(&args)
+                        .map(|port| format!("http://localhost:{port}"))
+                        .unwrap_or(default_endpoint)
+                } else {
+                    // A Basalt front keeps its port in the `--config` JSON
+                    // instead of passing `--port`, so the command line alone
+                    // would leave it on llama-server's 8080.
+                    basalt_config_endpoint(&engine_type, cmd, pid)
+                        .or_else(|| parse_endpoint_from_args(cmd, &default_endpoint))
+                        .unwrap_or(default_endpoint)
+                };
                 let served_model = match engine_type {
                     EngineType::Basalt => parse_model_from_args(cmd),
                     // Strata's model is in a config JSON and Infernix's is an
@@ -1236,7 +1262,15 @@ fn engines_from_processes(
         };
         // What the engine's own launch says about how to reach it: the bearer
         // token it serves with, and the log file it was told to write.
-        let api_key = parse_api_key_from_args(cmd, pid);
+        let api_key = parse_api_key_from_args(cmd, pid).or_else(|| {
+            // rustingstrata's `--api-key` defaults to `$STRATA_API_KEY`,
+            // which keeps the key out of the process list; without reading
+            // it here the engine would sit at Running-without-metrics.
+            rusting
+                .then(|| env_of(pid, "STRATA_API_KEY").ok().flatten())
+                .flatten()
+                .filter(|key| !key.trim().is_empty())
+        });
         let log_file = parse_log_file_from_args(cmd);
         match seen_endpoints.get(&(engine_type.clone(), endpoint.clone())) {
             Some(&slot) => {
@@ -1395,6 +1429,43 @@ fn read_proc_cmdline(_pid: u32) -> Option<Vec<OsString>> {
 }
 
 /// The value that follows `flag` (or that follows `flag=`) on a command line.
+/// Whether an argument is rustingstrata's program. Token-exact like
+/// `server_named_by`'s `strata` rule: a path or file that merely contains
+/// the word claims nothing.
+fn is_rustingstrata_program(arg: &str) -> bool {
+    arg == "rustingstrata" || arg.ends_with("/rustingstrata")
+}
+
+/// The port rustingstrata's `--addr` names: `HOST:PORT`, `:PORT`, or a bare
+/// `PORT` — it takes an address where Strata's front takes `--host`/`--port`.
+/// `None` when the launch names no `--addr` (the server then listens on its
+/// own default, `127.0.0.1:8080`, which is the caller's default endpoint),
+/// or when the named port does not parse or is zero.
+fn rustingstrata_addr_port<S: AsRef<str>>(args: &[S]) -> Option<u16> {
+    let mut after_addr = false;
+    let mut value: Option<&str> = None;
+    for arg in args {
+        let arg = arg.as_ref();
+        if after_addr && !arg.starts_with('-') {
+            value = Some(arg);
+            break;
+        }
+        after_addr = arg == "--addr";
+        if let Some(v) = arg.strip_prefix("--addr=") {
+            if !v.is_empty() {
+                value = Some(v);
+                break;
+            }
+        }
+    }
+    value?
+        .rsplit(':')
+        .next()?
+        .parse::<u16>()
+        .ok()
+        .filter(|port| *port > 0)
+}
+
 fn flag_value(args: &[OsString], flag: &str) -> Option<String> {
     let prefix = format!("{flag}=");
     let mut next = false;
@@ -2200,7 +2271,12 @@ async fn probe_engine(http: &EngineHttp, engine_type: &EngineType) -> bool {
                         .and_then(serde_json::Value::as_str)
                         .map(str::to_owned)
                 });
+            // rustingstrata — Strata's Rust server — labels itself with its
+            // own program name; one engine type, two wires, and the metrics
+            // adapter tells them apart.
             service_matches(service.as_deref(), expected)
+                || matches!(engine_type, EngineType::Strata)
+                    && service_matches(service.as_deref(), "rustingstrata")
         }
     }
 }
@@ -4830,6 +4906,67 @@ mod tests {
 
     /// Infernix takes the artifact path positionally and its port with the same
     /// `--port` flag the shared argument parser already understands.
+    /// rustingstrata — Strata's Rust server — claims Strata by program name,
+    /// is probed where its `--addr` listens (or on its own default, not the
+    /// front's 8095), and carries the key from `$STRATA_API_KEY`, which is
+    /// its `--api-key` default and stays out of the process list.
+    #[test]
+    fn rustingstrata_is_the_strata_engine_on_its_own_launch() {
+        assert_eq!(
+            server_named_by("/home/x/rustingstrata"),
+            Some(EngineType::Strata)
+        );
+        // Token-exact, both ways: the word inside another name claims nothing.
+        assert_eq!(server_named_by("rustingstrata.log"), None);
+        assert_eq!(server_named_by("/home/x/strata-sidecar"), None);
+
+        let launched = scan_with(
+            &[(7, None, "/home/x/rustingstrata serve --addr 0.0.0.0:8123")],
+            |_pid, name| Ok((name == "STRATA_API_KEY").then(|| "env-key".to_string())),
+        );
+        assert_eq!(launched[0].engine_type, EngineType::Strata);
+        assert_eq!(launched[0].endpoint, "http://localhost:8123");
+        assert_eq!(launched[0].api_key.as_deref(), Some("env-key"));
+
+        // No `--addr` means rustingstrata's own default, not the front's.
+        let bare = scan(&[(8, None, "/home/x/rustingstrata serve")]);
+        assert_eq!(bare[0].endpoint, "http://localhost:8080");
+
+        // The Python front keeps its own grammar: `--port`, default 8095,
+        // and no environment key is read for it.
+        let front = scan(&[(
+            9,
+            None,
+            "/x/Strata/.venv/bin/python /x/Strata/serve/server.py --engine strata --port 18500",
+        )]);
+        assert_eq!(front[0].endpoint, "http://localhost:18500");
+        assert_eq!(front[0].api_key, None);
+    }
+
+    /// `HOST:PORT`, `:PORT` and a bare `PORT` are all addresses; a host with
+    /// no port, a `:0`, and no `--addr` at all are not.
+    #[test]
+    fn rustingstrata_addr_spellings() {
+        assert_eq!(
+            rustingstrata_addr_port(&["serve", "--addr", "0.0.0.0:9000"]),
+            Some(9000)
+        );
+        assert_eq!(
+            rustingstrata_addr_port(&["serve", "--addr=:9100"]),
+            Some(9100)
+        );
+        assert_eq!(
+            rustingstrata_addr_port(&["serve", "--addr", "9200"]),
+            Some(9200)
+        );
+        assert_eq!(
+            rustingstrata_addr_port(&["serve", "--addr", "127.0.0.1"]),
+            None
+        );
+        assert_eq!(rustingstrata_addr_port(&["serve", "--addr", ":0"]), None);
+        assert_eq!(rustingstrata_addr_port(&["serve"]), None);
+    }
+
     #[test]
     fn infernix_cmdline_yields_its_port() {
         let args = to_args(&[
@@ -4944,6 +5081,11 @@ mod tests {
         assert_eq!(
             class_of(&["strata-front"], "img", "sleep infinity"),
             Some((EngineType::Strata, false))
+        );
+        // rustingstrata behind any image tag, by its program name.
+        assert_eq!(
+            class_of(&[], "img", "/app/rustingstrata serve --addr 0.0.0.0:8080"),
+            Some((EngineType::Strata, true))
         );
     }
 
@@ -5249,6 +5391,11 @@ mod tests {
         assert!(!service_matches(Some("basalt"), "strata"));
         assert!(service_matches(None, "basalt"));
         assert!(service_matches(None, "strata"));
+        // rustingstrata labels itself differently, and the Strata probe
+        // accepts that label beside `strata` itself.
+        assert!(!service_matches(Some("rustingstrata"), "strata"));
+        assert!(service_matches(Some("rustingstrata"), "rustingstrata"));
+        assert!(!service_matches(Some("rustingstrata"), "basalt"));
     }
 
     /// The same check where it runs: Basalt's `/health` looks exactly like
@@ -5270,6 +5417,15 @@ mod tests {
             async { verify_candidates(vec![candidate], &reqwest::Client::new(), &no_keys()).await }
         };
 
+        let rusting =
+            TestServer::start(|_| (200, r#"{"status":"ok","service":"rustingstrata"}"#.into()))
+                .await;
+        assert_eq!(
+            verify(EngineType::Strata, &rusting.url).await.len(),
+            1,
+            "rustingstrata names itself, and it is the Strata engine"
+        );
+        assert!(verify(EngineType::Basalt, &rusting.url).await.is_empty());
         assert!(verify(EngineType::Basalt, &strata.url).await.is_empty());
         assert_eq!(
             verify(EngineType::Strata, &strata.url).await.len(),

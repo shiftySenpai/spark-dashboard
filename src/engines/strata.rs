@@ -18,6 +18,16 @@
 //! * `live.state` is one engine-wide state string ("idle", "reading",
 //!   "generating", …), so `active_requests` is 0/1 — Strata generates one
 //!   job at a time and reports the backlog in `live.queued`.
+//!
+//! rustingstrata — Strata's Rust server — is the same engine on a different
+//! metrics wire: its `/metrics` is Prometheus text and its JSON lives at
+//! `/api/stats`, with the same totals, live job, and history FIFO under its
+//! own field names. `poll_reply` tells the two apart once — the first
+//! `/metrics` that answers but does not parse is rustingstrata — and polls
+//! the right door from then on. Two figures have no HTTP source on that
+//! wire: the lifetime `prompt_ms`/`decode_ms` sums (so the lifetime TPOT,
+//! TTFT and E2E means read blank — the per-request rows carry their own
+//! measurements) and the draft counters.
 
 use super::common::CounterRate;
 use super::{
@@ -27,6 +37,7 @@ use super::{
 use async_trait::async_trait;
 use serde::Deserialize;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -52,6 +63,11 @@ pub struct StrataAdapter {
     /// delta between polls — what fills the live and average rates when Strata's
     /// own per-job rates are `null` (see `get_metrics`).
     gen_rate: Mutex<CounterRate>,
+    /// Whether this endpoint is rustingstrata: its `/metrics` answers
+    /// Prometheus text, so its JSON is polled at `/api/stats` instead.
+    /// Set once, by `poll_reply`, when a `/metrics` that answered failed to
+    /// parse and `/api/stats` did.
+    stats_wire: AtomicBool,
 }
 
 #[derive(Default)]
@@ -74,6 +90,7 @@ impl StrataAdapter {
             served_model,
             pending: Mutex::new(StrataPending::default()),
             gen_rate: Mutex::default(),
+            stats_wire: AtomicBool::new(false),
         }
     }
 
@@ -82,6 +99,48 @@ impl StrataAdapter {
             Some(key) => rb.bearer_auth(key),
             None => rb,
         }
+    }
+
+    /// Poll whichever metrics wire this server speaks: the front's JSON
+    /// `/metrics`, or — once a `/metrics` that answered failed to parse
+    /// proves it rustingstrata — `/api/stats`. One discovery per engine, not
+    /// one per poll; a front that serves no `/api/stats` (404) keeps
+    /// failing loudly on the JSON wire instead of switching.
+    async fn poll_reply(&self) -> Option<StrataMetricsReply> {
+        if self.stats_wire.load(Ordering::Relaxed) {
+            return self.poll_stats().await;
+        }
+        let resp = self
+            .auth(self.client.get(format!("{}/metrics", self.endpoint)))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        match resp.json::<StrataMetricsReply>().await {
+            Ok(reply) => Some(reply),
+            Err(_) => {
+                let reply = self.poll_stats().await?;
+                self.stats_wire.store(true, Ordering::Relaxed);
+                Some(reply)
+            }
+        }
+    }
+
+    async fn poll_stats(&self) -> Option<StrataMetricsReply> {
+        let resp = self
+            .auth(self.client.get(format!("{}/api/stats", self.endpoint)))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let stats: RustingStats = resp.json().await.ok()?;
+        Some(stats.into())
     }
 }
 
@@ -185,6 +244,121 @@ struct StrataLive {
     prefill_tok_s_mean: Option<f64>,
 }
 
+// ---------------------------------------------------------------------------
+// rustingstrata's `/api/stats` reply — the same figures, its own field names
+// ---------------------------------------------------------------------------
+
+/// The subset of rustingstrata's `/api/stats` that maps onto
+/// [`StrataMetricsReply`]; anything else in the reply (`system`, `vram`,
+/// chat-page plumbing) is ignored like the front's extras are.
+#[derive(Deserialize)]
+struct RustingStats {
+    #[serde(default)]
+    requests: u64,
+    #[serde(default)]
+    prompt_tokens: u64,
+    #[serde(default)]
+    completion_tokens: u64,
+    /// Prompt tokens served from the prefix cache, as `totals.reused` is on
+    /// the front's wire.
+    #[serde(default)]
+    cached_tokens: u64,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    live_tokens: i64,
+    #[serde(default)]
+    live_prompt_read: i64,
+    #[serde(default)]
+    decode_tok_s: Option<f64>,
+    #[serde(default)]
+    prefill_tok_s: Option<f64>,
+    #[serde(default)]
+    live_prefill_tok_s: Option<f64>,
+    #[serde(default)]
+    recent: Vec<RustingRequestRecord>,
+}
+
+/// One finished request from rustingstrata's history — the same FIFO the
+/// front's `requests` array carries, with the measurements per row instead
+/// of derived ones.
+#[derive(Deserialize)]
+struct RustingRequestRecord {
+    /// Request start, epoch seconds (the front's `time`).
+    at: f64,
+    #[serde(default)]
+    prefill_ms: f64,
+    #[serde(default)]
+    decode_ms: f64,
+    #[serde(default)]
+    prompt_tokens: u64,
+    #[serde(default)]
+    completion_tokens: u64,
+    #[serde(default)]
+    cached_tokens: u64,
+    #[serde(default)]
+    finish: String,
+}
+
+impl From<RustingRequestRecord> for StrataRequestRecord {
+    fn from(r: RustingRequestRecord) -> Self {
+        Self {
+            time: r.at,
+            duration_s: (r.prefill_ms + r.decode_ms) / 1000.0,
+            finish: r.finish,
+            prompt_tokens: r.prompt_tokens,
+            output_tokens: r.completion_tokens,
+            prompt_ms: (r.prefill_ms > 0.0).then_some(r.prefill_ms),
+            decode_tok_s: (r.decode_ms > 0.0 && r.completion_tokens > 0)
+                .then(|| r.completion_tokens as f64 * 1000.0 / r.decode_ms),
+            hit_rate: (r.prompt_tokens > 0)
+                .then(|| r.cached_tokens as f64 * 100.0 / r.prompt_tokens as f64),
+        }
+    }
+}
+
+impl From<RustingStats> for StrataMetricsReply {
+    fn from(s: RustingStats) -> Self {
+        Self {
+            totals: StrataTotals {
+                requests: s.requests,
+                prompt_tokens: s.prompt_tokens,
+                reused: s.cached_tokens,
+                output_tokens: s.completion_tokens,
+                // No lifetime ms sums or draft counters over HTTP — the
+                // means they feed read blank, and the recent rows carry
+                // their own measurements. (Draft counters arrive once
+                // rustingstrata names them; there is no field to read yet.)
+                prompt_ms: 0.0,
+                decode_ms: 0.0,
+                drafts_offered: 0,
+                drafts_accepted: 0,
+            },
+            live: StrataLive {
+                state: if s.state.is_empty() {
+                    "idle".to_string()
+                } else {
+                    s.state
+                },
+                // `/api/stats` names no backlog (`/health` does, and the
+                // health check reads it); the depth stays zero. 0.0 rates
+                // while idle are the same claim as the front's nulls.
+                queued: 0,
+                generated: Some(s.live_tokens),
+                prompt_read: Some(s.live_prompt_read),
+                tok_s: s.decode_tok_s.filter(|v| *v > 0.0),
+                tok_s_mean: None,
+                prefill_tok_s_mean: s.prefill_tok_s.or(s.live_prefill_tok_s),
+            },
+            requests: s
+                .recent
+                .into_iter()
+                .map(StrataRequestRecord::from)
+                .collect(),
+        }
+    }
+}
+
 /// Fall back to the counter-derived decode rates where Strata's own live rates
 /// are absent, so the panel reads 0.0 tok/s through a prefill instead of a
 /// dash, and its average holds the last value that measured throughput while
@@ -224,9 +398,14 @@ fn map_metrics(reply: StrataMetricsReply) -> EngineMetrics {
         (t.decode_ms > 0.0).then(|| t.output_tokens as f64 / (t.decode_ms / 1000.0));
     let per_request_prompt_tps =
         (t.prompt_ms > 0.0).then(|| t.prompt_tokens as f64 / (t.prompt_ms / 1000.0));
-    let tpot_ms = (t.output_tokens > 0).then(|| t.decode_ms / t.output_tokens as f64);
-    let ttft_ms = (t.requests > 0).then(|| t.prompt_ms / t.requests as f64);
-    let e2e_latency_ms = (t.requests > 0).then(|| (t.prompt_ms + t.decode_ms) / t.requests as f64);
+    // A zero ms sum means the wire carries no lifetime measurement at all
+    // (rustingstrata's `/api/stats`), not a confident zero duration — the
+    // means read blank. A front that has settled a request has nonzero sums.
+    let tpot_ms =
+        (t.output_tokens > 0 && t.decode_ms > 0.0).then(|| t.decode_ms / t.output_tokens as f64);
+    let ttft_ms = (t.requests > 0 && t.prompt_ms > 0.0).then(|| t.prompt_ms / t.requests as f64);
+    let e2e_latency_ms = (t.requests > 0 && t.prompt_ms + t.decode_ms > 0.0)
+        .then(|| (t.prompt_ms + t.decode_ms) / t.requests as f64);
     let prefix_cache_hit_rate =
         (t.prompt_tokens > 0).then(|| (t.reused as f64 / t.prompt_tokens as f64) * 100.0);
     let spec_decode_acceptance_rate = (t.drafts_offered > 0)
@@ -396,16 +575,7 @@ impl EngineAdapter for StrataAdapter {
     }
 
     async fn get_metrics(&self) -> Option<EngineMetrics> {
-        let resp = self
-            .auth(self.client.get(format!("{}/metrics", self.endpoint)))
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await
-            .ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let reply: StrataMetricsReply = resp.json().await.ok()?;
+        let reply = self.poll_reply().await?;
         // Cache the per-request history for `get_recent_requests`; the FIFO
         // arrives with the same poll, no extra request needed.
         {
@@ -693,6 +863,135 @@ mod tests {
             blind.get_model_info().await.metadata_error,
             Some(ModelMetadataError::AuthRequired)
         );
+    }
+
+    /// rustingstrata's `/api/stats`, captured from a live server after one
+    /// 11-prompt/5-token request (the `system` block rides along to prove
+    /// unknown fields are ignored like the front's extras).
+    const RUSTING_ONE_REQUEST: &str = r#"{
+        "busy": 0, "cached_tokens": 0, "completion_tokens": 5, "ctx": 4096,
+        "draft_kind": null, "drafts": null, "experts": null,
+        "live_prefill_tok_s": 0.0, "live_prompt": 0, "live_prompt_read": 0,
+        "live_tokens": 0, "loading": false, "model": "Qwen3.5-4B-Q8_0",
+        "prompt_tokens": 11, "ram_cap": 64403992576,
+        "recent": [{"at": 1797628685, "cached_tokens": 0, "completion_tokens": 5,
+                    "decode_ms": 2406.301845, "finish": "length",
+                    "model": "Qwen3.5-4B-Q8_0", "prefill_ms": 3120.57604,
+                    "prompt_tokens": 11, "system_tokens": 0}],
+        "requests": 1, "slots": 1, "state": "idle",
+        "system": {"cpu": "AMD Ryzen 7 9700X", "cpu_pct": 5.7, "threads": 16},
+        "unloaded": false, "uptime_s": 7, "vram": null
+    }"#;
+
+    /// The stats wire maps through the front's own tables: totals and the
+    /// recent row survive; the figures with no HTTP source (lifetime means,
+    /// drafts) stay blank instead of lying.
+    #[test]
+    fn rusting_stats_reply_maps_like_the_fronts() {
+        let stats: RustingStats = serde_json::from_str(RUSTING_ONE_REQUEST).unwrap();
+        let reply: StrataMetricsReply = stats.into();
+
+        let (rows, newest) = map_requests(&reply.requests, 0.0);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].start_ms, 1797628685000);
+        assert_eq!(rows[0].prompt_tokens, Some(11));
+        assert_eq!(rows[0].output_tokens, Some(5));
+        assert_eq!(rows[0].ttft_ms, Some(3120.57604));
+        assert_eq!(rows[0].finish.as_deref(), Some("length"));
+        let close = |a: Option<f64>, b: f64| a.is_some_and(|v| (v - b).abs() < 0.01);
+        assert!(close(rows[0].tokens_per_sec, 5.0 * 1000.0 / 2406.301845));
+        assert!(newest > 0.0);
+
+        let m = map_metrics(reply);
+        assert_eq!(m.total_requests, Some(1));
+        assert_eq!(m.total_prompt_tokens, Some(11));
+        assert_eq!(m.total_generation_tokens, Some(5));
+        assert!(!m.warming_up);
+        // Idle: no decode rate claimed, and no lifetime ms source to derive
+        // the means from.
+        assert_eq!(m.tokens_per_sec, None);
+        assert_eq!(m.ttft_ms, None);
+        assert_eq!(m.tpot_ms, None);
+    }
+
+    /// rustingstrata answers `/metrics` as Prometheus text and keeps its
+    /// JSON at `/api/stats`: the adapter discovers that on the first poll
+    /// and skips `/metrics` entirely afterwards. A server that answers
+    /// neither in JSON never switches wires — it just keeps failing loudly.
+    #[tokio::test]
+    async fn rustingstrata_wire_is_found_once_and_kept() {
+        use axum::extract::State;
+        use axum::http::StatusCode;
+        use axum::routing::get;
+        use axum::Router;
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Arc;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stats_hits = hits.clone();
+        async fn metrics_text() -> (StatusCode, &'static str) {
+            (
+                StatusCode::OK,
+                "# HELP strata_up 1 when a model is loaded.\nstrata_up 1\n",
+            )
+        }
+        async fn stats(State(hits): State<Arc<AtomicUsize>>) -> String {
+            hits.fetch_add(1, Ordering::Relaxed);
+            RUSTING_ONE_REQUEST.to_string()
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new()
+                    .route("/metrics", get(metrics_text))
+                    .route("/api/stats", get(stats).with_state(stats_hits)),
+            )
+            .await
+            .unwrap();
+        });
+
+        let adapter =
+            StrataAdapter::new(reqwest::Client::new(), format!("http://{addr}"), None, None);
+        let m = adapter.get_metrics().await.expect("first poll");
+        assert_eq!(m.total_requests, Some(1));
+        assert_eq!(
+            hits.load(Ordering::Relaxed),
+            1,
+            "the stats endpoint was asked"
+        );
+        assert_eq!(
+            adapter
+                .get_recent_requests()
+                .await
+                .iter()
+                .filter(|r| r.finish.as_deref() == Some("length"))
+                .count(),
+            1
+        );
+        // Second poll: straight to `/api/stats`, `/metrics` no longer asked.
+        let m = adapter.get_metrics().await.expect("second poll");
+        assert_eq!(m.total_requests, Some(1));
+        assert_eq!(hits.load(Ordering::Relaxed), 2, "and it stays on that door");
+
+        // A front whose `/metrics` is not JSON and that serves no
+        // `/api/stats`: no metrics, and no wire switch.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let front_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/metrics", get(metrics_text)))
+                .await
+                .unwrap();
+        });
+        let lost = StrataAdapter::new(
+            reqwest::Client::new(),
+            format!("http://{front_addr}"),
+            None,
+            None,
+        );
+        assert_eq!(lost.get_metrics().await.map(|m| m.total_requests), None);
     }
 
     #[test]

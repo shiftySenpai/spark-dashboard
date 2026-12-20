@@ -224,9 +224,10 @@ export function engineIconPath(engineType: EngineType): string {
     Ollama: '/icons/ollama.svg',
     LlamaCpp: '/icons/llamacpp.svg',
     // Strata and Infernix ship their own marks and these are those files, so
-    // the chip says the project's name in the project's own drawing. Basalt is
-    // still the designed stand-in our repo drew for it. Each icon's comment
-    // names the file it came from and what was dropped to fit an 18px chip.
+    // the chip says the project's name in the project's own drawing. Basalt's
+    // honeycomb is its own mark too, adopted from the project's repo. Each
+    // icon's comment names the file it came from and what was dropped to fit
+    // an 18px chip.
     Strata: '/icons/strata.svg',
     Infernix: '/icons/infernix.svg',
     Basalt: '/icons/basalt.svg',

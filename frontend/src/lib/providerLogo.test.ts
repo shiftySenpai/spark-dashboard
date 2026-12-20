@@ -74,6 +74,26 @@ describe('getProviderLogo', () => {
     expect(getProviderLogo('LFM-40B')?.slug).toBe('liquid-ai')
   })
 
+  it('keyword-matches Meta\'s Glimmer family to the meta asset', () => {
+    // "muse-glimmer-1.5-30b" names neither an org nor "llama".
+    expect(getProviderLogo('muse-glimmer-1.5-30b')?.slug).toBe('meta')
+  })
+
+  it('keyword-matches Devstral to mistral (the name hides the substring)', () => {
+    expect(getProviderLogo('Devstral-Small-2507')?.slug).toBe('mistral-ai')
+  })
+
+  it('maps Tencent Hunyuan by org prefix and by keyword', () => {
+    expect(getProviderLogo('tencent/Hy3-8B-Instruct')?.slug).toBe('tencent-hy')
+    expect(getProviderLogo('Tencent-Hunyuan/Hy4')?.slug).toBe('tencent-hy')
+    expect(getProviderLogo('Hunyuan-7B-Instruct')?.slug).toBe('tencent-hy')
+    expect(getProviderLogo('tencent/Hy3-8B-Instruct')?.url).toBe('/icons/providers/tencent-hy.svg')
+  })
+
+  it('keyword-matches NVIDIA Nemotron to the nvidia asset', () => {
+    expect(getProviderLogo('Nemotron-3-120B-A12B')?.slug).toBe('nvidia')
+  })
+
   it('maps BAAI to the baai webp asset', () => {
     const logo = getProviderLogo('BAAI/bge-m3')
     expect(logo?.slug).toBe('baai')

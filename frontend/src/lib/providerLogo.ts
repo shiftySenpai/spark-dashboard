@@ -22,6 +22,8 @@ const ORG_ALIAS: Record<string, string> = {
   minimaxai: 'minimax',
   'minimax-ai': 'minimax',
   liquidai: 'liquid-ai',
+  tencent: 'tencent-hy',
+  'tencent-hunyuan': 'tencent-hy',
 }
 
 /** Providers whose HF org prefix (lowercased) matches the local slug exactly. */
@@ -43,6 +45,7 @@ const ORG_IDENTITY: ReadonlySet<string> = new Set([
   'liquid-ai',
   'baai',
   'baidu',
+  'tencent-hy',
 ])
 
 /**
@@ -66,16 +69,21 @@ const SLUG_EXTENSION: Record<string, string> = {
 const KEYWORD_FALLBACKS: { keyword: string; slug: string; alt: string }[] = [
   { keyword: 'qwen', slug: 'qwen', alt: 'Qwen' },
   { keyword: 'deepseek', slug: 'deepseek', alt: 'DeepSeek' },
+  { keyword: 'devstral', slug: 'mistral-ai', alt: 'Mistral AI' },
   { keyword: 'mixtral', slug: 'mistral-ai', alt: 'Mistral AI' },
   { keyword: 'mistral', slug: 'mistral-ai', alt: 'Mistral AI' },
   { keyword: 'llama', slug: 'meta', alt: 'Meta' },
+  // Meta's Muse Glimmer family carries neither "llama" nor an org prefix.
+  { keyword: 'glimmer', slug: 'meta', alt: 'Meta' },
   { keyword: 'gemma', slug: 'google', alt: 'Google' },
   { keyword: 'gemini', slug: 'google', alt: 'Google' },
+  { keyword: 'hunyuan', slug: 'tencent-hy', alt: 'Tencent' },
   { keyword: 'phi-', slug: 'microsoft', alt: 'Microsoft' },
   { keyword: 'kimi', slug: 'moonshot-ai', alt: 'Moonshot AI' },
   { keyword: 'glm-', slug: 'z-ai', alt: 'Z.ai' },
   { keyword: 'minimax', slug: 'minimax', alt: 'MiniMax' },
   { keyword: 'gpt-', slug: 'openai', alt: 'OpenAI' },
+  { keyword: 'nemotron', slug: 'nvidia', alt: 'NVIDIA' },
   { keyword: 'lfm', slug: 'liquid-ai', alt: 'LiquidAI' },
 ]
 

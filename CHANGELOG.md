@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.22.0](https://github.com/shiftySenpai/spark-dashboard/releases/tag/spark-dashboard-v0.22.0) (2026-12-20)
+
+Hand-cut release (see the `spark-dashboard-v0.22.0` GitHub Release for the
+notes as shipped). Releases 0.17.0–0.21.0 were likewise hand-cut and are not
+reproduced here; the GitHub Releases are their changelog.
+
+### Features
+
+* **gpu:** collect AMD and Intel cards, not just NVIDIA. AMD cards are claimed
+  from `amdgpu` sysfs (utilization, VRAM, temperature, power, `pp_dpm` clocks,
+  fan) with an optional `amd-smi metric --json` upgrade across the ROCm 6.x and
+  7.1+ JSON layouts; Intel cards appear by name and are filled by `xpu-smi`
+  (Intel XPU Manager) where present. Both vendor CLIs are optional and only
+  forked when a matching card is seen — every failure mode degrades to absent
+  metrics, never a wrong number or a hidden card. `GpuMetrics` gained a
+  `vendor` field, which flows into the HEC export unchanged.
+* **gpu:** per-GPU monitor toggles and a collector-tool readout in a new
+  Settings → **GPUs** tab. Each detected card (disabled ones included) has a
+  slider that writes `PUT /api/gpus/config` on the spot; a switched-off card
+  leaves the panels, the history, the GPU events and the HEC export on the next
+  tick, no restart. The selection persists in `<state-dir>/gpu-monitor.json`.
+  The same tab reports whether `nvidia-smi`, `amd-smi` and `xpu-smi` are
+  installed on this host.
+* **ui:** real Basalt honeycomb and Tencent Hunyuan marks replace the stand-ins.
+
+### Bug Fixes
+
+* **dashboard:** the Splunk app's SPL was written for metrics-based indexes and
+  came back empty against the event-based ones; the event-mode dashboards are
+  now the default, with the metrics-mode twin kept.
+* **engines:** Infernix showed up twice — its launcher front proxies `/health`
+  but serves no `/metrics`, and the dashboard read that as a second engine. A
+  missing `/metrics` route now rejects it; a gated one still proves the engine.
+* **hec:** the status dot means *accepted*, not *reachable* — a 403 from a
+  revoked token is now red, not green — and the export pane's confirmation
+  folded into the Save button.
+
+`DASHBOARD_SCHEMA_VERSION` is unchanged: an operator's saved configuration
+survives this upgrade untouched.
+
 ## [0.16.0](https://github.com/niklasfrick/spark-dashboard/compare/spark-dashboard-v0.15.0...spark-dashboard-v0.16.0) (2026-10-16)
 
 

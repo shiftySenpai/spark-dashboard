@@ -1,8 +1,10 @@
 # Spark Dashboard
 
-Real-time hardware and LLM inference monitoring for Linux systems with NVIDIA
-GPUs. Developed and tested on the NVIDIA DGX Spark, but works on any Linux
-host with NVIDIA drivers — discrete-GPU workstations, DGX boxes, cloud VMs.
+Real-time hardware and LLM inference monitoring for Linux systems with NVIDIA,
+AMD, or Intel GPUs. Developed and tested on the NVIDIA DGX Spark, but works on
+any Linux host with NVIDIA drivers — discrete-GPU workstations, DGX boxes,
+cloud VMs — and sees AMD (amdgpu) and Intel (xe/i915) cards too, each rendered
+with its vendor's mark and colour (see [Supported GPU vendors](#supported-gpu-vendors)).
 A Rust backend collects GPU, CPU, memory, disk, and network metrics alongside
 statistics from seven inference engines — vLLM, SGLang, llama.cpp, Strata, its
 fork Basalt, Infernix and Ollama — and streams them over WebSocket to a React
@@ -83,7 +85,7 @@ for details on what each script does.
 
 ## Features
 
-**Hardware Monitoring** (1s polling via NVML, sysinfo, procfs)
+**Hardware Monitoring** (1s polling via NVML, amdgpu sysfs, sysinfo, procfs)
 - GPU utilization, temperature, power draw, clock frequencies, fan speed, PCIe throughput
 - GPU event detection — thermal throttling, hardware slowdown, power brake
 - CPU aggregate and per-core utilization with heatmap
@@ -190,6 +192,39 @@ Every panel the palette offers:
 | Host-wide hardware | Nothing | CPU, CPU Cores, Memory, Disk I/O, Network |
 | Engines | One engine, by endpoint | Engine, Prefill Throughput, Decode Throughput, Latency, SLO Goodput, Requests, Cache, Speculative Decoding, Inference Requests, Logs |
 | Engines | Nothing — every engine at once | All Engines |
+
+## Supported GPU vendors
+
+Every card under `/sys/class/drm` whose PCI vendor ID is AMD or Intel is
+detected without any extra software, and NVIDIA cards come from NVML as ever;
+GPU names wear their vendor's official mark and colour (NVIDIA `#76B900`,
+AMD `#ED1C24`, Intel `#00C7F2`). How much each tile can *chart* depends on
+whose driver and tools the host has:
+
+| Vendor | Detection | Metrics source | Requirement |
+|---|---|---|---|
+| NVIDIA | NVML | NVML | NVIDIA drivers (as before); events from NVML throttle reasons |
+| AMD | PCI ID `0x1002` under `/sys/class/drm` | `amdgpu` sysfs baseline (util, VRAM, temp, power, clocks via `pp_dpm_*`, fan) | none — the `amdgpu` kernel driver is enough |
+| AMD (richer) | — | `amd-smi metric --json` upgrades the same card (its ROCm readings win; sysfs fills the gaps) | **`amd-smi`** must be installed — it ships with ROCm ≥ 6.1 (package `amd-smi`). Without it the tile keeps the sysfs baseline, nothing breaks |
+| Intel | PCI ID `0x8086` | name and colour always; utilization, power, frequency, temperature and memory used from `xpu-smi stats -j` | **`xpu-smi`** (Intel XPU Manager, <https://intel.github.io/xpumanager/>) must be installed for any numbers — Intel's driver exposes no usable sysfs metrics. Without it the Intel tile shows the card, uncoloured data |
+
+The two vendor CLIs are only invoked when a matching card exists, so an
+NVIDIA-only host never pays a subprocess, and every failure mode — missing
+binary, unsupported GPU, a JSON layout this table predates — degrades to
+absent metrics, never a wrong number or a hidden card. `amd-smi` layouts for
+both the ROCm 6.x (bare array) and ROCm 7.1+ (`gpu_data`) JSON shapes are
+handled; XPU Manager 2.0 documents its stats table but not its JSON keys, so
+the first successful `xpu-smi stats -j` logs the device keys it saw — if an
+Intel host shows name-only tiles, that log line is what tells us which key
+names to add.
+
+**Choosing which GPUs to read.** Settings → **GPUs** lists every detected card
+(including integrated graphics on an AMD CPU, which is usually not what you
+watched this dashboard for) with a toggle per card: switch one off and it
+leaves the panels, the history, and the HEC export on the next tick — no
+restart. The selection lives in `<state-dir>/gpu-monitor.json`, host-wide like
+the engine files, and the same pane shows whether `nvidia-smi`, `amd-smi` and
+`xpu-smi` are installed on this host (the API is `GET/PUT /api/gpus*`).
 
 ## Supported inference engines
 

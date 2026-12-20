@@ -48,6 +48,7 @@ GET :47832/metrics   Authorization: Bearer <router token>
 | **SGLang** | open | **gated** | open | `/health*`, `/ready*`, `/metrics*` always open; `--admin-api-key` protects admin routes | upstream [^sglang] |
 | **Strata** (engine front) | open | **gated** | **gated** | — | **measured on this host** [^measured] |
 | **Basalt** (engine front, a Strata fork) | open | **gated** | **gated** | `/props`, `/slots`, `/status`, `/v1/status` gated; no `/metrics/prometheus` | read from source on this host (`serve/handler.py`), not measured with a key |
+| **rustingstrata** (Strata's Rust server) | open | **gated** | **gated** (its JSON is `/api/stats`; `/metrics` is Prometheus text) | its `--api-key` defaults to `$STRATA_API_KEY`, which the dashboard reads off the server's own launch | **measured on this host** [^measured] |
 | **Infernix** | unknown — no public auth docs | — | — | — | not verified |
 
 Two consequences worth internalising:

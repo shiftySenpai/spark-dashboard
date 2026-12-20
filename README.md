@@ -94,7 +94,8 @@ for details on what each script does.
 
 **LLM Engine Monitoring** (vLLM, SGLang, llama.cpp and Infernix from their
 Prometheus `/metrics`; Strata and its fork Basalt from their own JSON
-`/metrics`; Ollama status and loaded models only) — what each engine needs
+`/metrics`, and rustingstrata — Strata's Rust server — from its `/api/stats`;
+Ollama status and loaded models only) — what each engine needs
 to emit metrics is in [Supported inference engines](#supported-inference-engines)
 - Tokens per second (generation + prompt)
 - Time to first token, inter-token latency, end-to-end latency, queue time
@@ -192,7 +193,8 @@ Every panel the palette offers:
 
 ## Supported inference engines
 
-Seven engines are supported. On the local host detection needs no
+Seven engine types are supported — rustingstrata is Strata on a different
+server, so the dashboard watches it as Strata. On the local host detection needs no
 configuration — a matching process or container is found and confirmed
 against the engine's own API — and `--engine <type> --engine-url <url>`
 overrides when it doesn't (comma-separated values are paired by position;
@@ -204,6 +206,7 @@ the same values go in `/etc/spark-dashboard/config.env` under systemd).
 | **SGLang** | Prometheus `/metrics` | `:30000` | Start with `--enable-metrics`. Without it the engine still shows running (status, model, GPU) and every metric panel names the flag instead of guessing |
 | **llama.cpp** (`llama-server`) | Prometheus `/metrics`, plus `/slots` for live per-request rows | `:9931` from llama.cpp v0.7.0; `:8080` on earlier releases and in the official image (the dashboard tries both when it can't read `--port`/`LLAMA_ARG_PORT`) | Start with `--metrics`. Without it `/metrics` answers `501` and the panels report metrics off. A server started with `--api-key` gates `/metrics` too — the dashboard needs the key. Time to first token, end-to-end latency, queue time and the caches stay "not reported": llama.cpp doesn't expose them |
 | **Strata** | its own JSON `/metrics` (totals + live per-job rates) | `:8095` | Nothing to set — the front (`serve/server.py`) always serves it. `strata serve --api-key` gates every route but `/health`; give the dashboard the key (it may already read it off the engine's own config — see [Engine API keys](#engine-api-keys)) |
+| **rustingstrata** (Strata's Rust server — shown as Strata) | its JSON `/api/stats`; its `/metrics` is Prometheus text, and the dashboard switches to the stats wire on its own | `:8080`, or the port in `serve --addr` | Nothing to set. `serve --api-key` gates every route but `/health` — and since its key defaults to the `STRATA_API_KEY` environment, the dashboard reads that off the server's own launch. Lifetime TPOT/TTFT/E2E and the speculative-decode figures have no HTTP source on that server, so those read "not reported" |
 | **Basalt** (Strata fork) | its own JSON `/metrics` (last-12 request FIFO, counters accumulated monitor-side) | `:8080`, or the port in the JSON file named by `--config` | Nothing to set, like Strata; same `--api-key` behavior. Because the front keeps no lifetime totals, token/duration counters cover only what the dashboard watched complete |
 | **Infernix** (`infernix-serve`) | Prometheus `/metrics` (`infernix_*` prefix, real latency histograms) | `:8080` | Nothing to set — `/metrics` is served by default |
 | **Ollama** | none — it exposes no server-side metrics | `:11434` (or where `OLLAMA_HOST` binds it) | Nothing can be enabled; there is nothing to chart. The engine shows its status, the models loaded right now (name, parameter size, quantization, size) and their GPU; every metric panel bound to it says "not reported" |

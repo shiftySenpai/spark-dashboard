@@ -382,8 +382,30 @@ impl EngineAdapter for InfernixAdapter {
             .send()
             .await
         {
-            Ok(r) if r.status().is_success() => EngineStatus::Running,
-            Ok(r) => EngineStatus::Error(format!("HTTP {}", r.status())),
+            Ok(r) if r.status().is_success() => {}
+            Ok(r) => return EngineStatus::Error(format!("HTTP {}", r.status())),
+            Err(e) => return EngineStatus::Error(e.to_string()),
+        }
+        // The launcher front proxies `/health` but serves no `/metrics`, and
+        // a front is not an engine: it has no metrics of its own to report.
+        // A gated route proves the engine (401/403); only a missing route
+        // rejects the endpoint.
+        match self
+            .auth(
+                self.client
+                    .get(format!("{}/metrics", self.endpoint))
+                    .timeout(Duration::from_secs(2)),
+            )
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() || matches!(r.status().as_u16(), 401 | 403) => {
+                EngineStatus::Running
+            }
+            Ok(r) => EngineStatus::Error(format!(
+                "HTTP {} on /metrics: an Infernix front, not the engine itself",
+                r.status()
+            )),
             Err(e) => EngineStatus::Error(e.to_string()),
         }
     }
@@ -904,6 +926,36 @@ mod tests {
             leaked.is_none() || leaked == Some((None, None)),
             "401 body must not yield values: {leaked:?}"
         );
+    }
+
+    /// The launcher front proxies `/health` but serves no `/metrics` — the
+    /// health check has to say "front", so an adopted front reports Stopped
+    /// and the dead-adopted forget eventually un-adopts it. A gated
+    /// `/metrics` (401) proves the engine and stays Running.
+    #[tokio::test]
+    async fn health_requires_the_metrics_route() {
+        use axum::http::StatusCode;
+        use axum::routing::get;
+        use axum::Router;
+        for (metrics, is_engine) in [(200u16, true), (401, true), (404, false)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    Router::new().route("/health", get(|| async { "" })).route(
+                        "/metrics",
+                        get(move || async move { StatusCode::from_u16(metrics).unwrap() }),
+                    ),
+                )
+                .await
+                .unwrap();
+            });
+            let adapter =
+                InfernixAdapter::new(reqwest::Client::new(), format!("http://{addr}"), None, None);
+            let running = matches!(adapter.health_check().await, EngineStatus::Running);
+            assert_eq!(running, is_engine, "/metrics answering {metrics}");
+        }
     }
 
     /// ADR-0004: the declaration is the adapter's, not a frontend table's. The

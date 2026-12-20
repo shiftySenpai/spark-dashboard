@@ -2240,10 +2240,25 @@ async fn probe_engine(http: &EngineHttp, engine_type: &EngineType) -> bool {
         // By the `Server: llama.cpp` header every llama-server answer carries
         // (`llamacpp::identify`).
         EngineType::LlamaCpp => super::llamacpp::identify(http).await,
-        // GET /health -- 200 = healthy, as for vLLM.
-        EngineType::Infernix => answers("/health")
-            .await
-            .is_some_and(|r| r.status().is_success()),
+        // GET /health -- 200 = healthy, as for vLLM -- and the metrics route
+        // must exist: Infernix's launcher front proxies `/health` but serves
+        // no `/metrics` itself, and an endpoint without the metrics wire is
+        // the front, not the engine. A gated `/metrics` (401/403) proves the
+        // engine; only a missing route rejects it.
+        EngineType::Infernix => {
+            if !answers("/health")
+                .await
+                .is_some_and(|r| r.status().is_success())
+            {
+                return false;
+            }
+            answers("/metrics").await.is_some_and(|r| {
+                let status = r.status();
+                status.is_success()
+                    || status == reqwest::StatusCode::UNAUTHORIZED
+                    || status == reqwest::StatusCode::FORBIDDEN
+            })
+        }
         // Strata and its fork Basalt answer `/health` the same way and name
         // themselves in the reply, and they have to be told apart: their
         // `/metrics` payloads differ (only Strata ships lifetime totals), so a
@@ -2375,6 +2390,28 @@ mod tests {
                 .requests()
                 .iter()
                 .all(|r| r.authorization.as_deref() == Some("Bearer k")));
+        }
+    }
+
+    /// Infernix's launcher front proxies `/health` but serves no `/metrics`:
+    /// it is a front, not an engine, and must not probe as one. The engine's
+    /// own gated `/metrics` (401) still proves it.
+    #[tokio::test]
+    async fn the_infernix_probe_requires_the_metrics_route() {
+        use super::super::test_server::TestServer;
+        for (metrics, is_engine) in [(200, true), (401, true), (404, false)] {
+            let server = TestServer::start(move |r| match r.path.as_str() {
+                "/health" => (200, String::new()),
+                "/metrics" => (metrics, String::new()),
+                _ => (404, String::new()),
+            })
+            .await;
+            let http = EngineHttp::new(reqwest::Client::new(), server.url.clone(), None);
+            assert_eq!(
+                probe_engine(&http, &EngineType::Infernix).await,
+                is_engine,
+                "/metrics answering {metrics}"
+            );
         }
     }
 

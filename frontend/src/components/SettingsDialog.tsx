@@ -11,7 +11,9 @@ import { Button } from '@/components/ui/button'
 import { DiscoverySettingsSection } from '@/components/DiscoverySettingsSection'
 import { EnginesSettingsSection } from '@/components/EnginesSettingsSection'
 import { ExportSettingsSection } from '@/components/ExportSettingsSection'
+import { GpuSettingsSection } from '@/components/GpuSettingsSection'
 import { LoggingSettingsSection } from '@/components/LoggingSettingsSection'
+import { useGpuInventory } from '@/hooks/useGpuInventory'
 import {
   SAVE_LIT,
   type SettingsPaneId,
@@ -67,6 +69,10 @@ const SECTIONS: { id: SettingsPaneId; label: string; hint: string }[] = [
   // kind of export, and the pane answers a different question ("what does this
   // machine keep for itself") with a different status (ADR 0007).
   { id: 'logging', label: 'Local logging', hint: 'Keep events and metric history on this host' },
+  // The machine's own surface: which cards to read at all. Its own tab
+  // because a hidden GPU is invisible everywhere else — the pane that lets
+  // you hide one must also show it.
+  { id: 'gpus', label: 'GPUs', hint: 'Choose which GPUs this dashboard reads, and see the collector tools this host has' },
 ]
 
 interface SettingsDialogProps {
@@ -84,6 +90,7 @@ const CLEAN: Record<SettingsPaneId, boolean> = {
   discovery: false,
   export: false,
   logging: false,
+  gpus: false,
 }
 
 function sameLines(a: string[] | undefined, b: string[]): boolean {
@@ -149,6 +156,7 @@ export function SettingsDialog({
   // Same reasoning as the HEC line above: a second local poll while a dialog is
   // open is cheaper than threading a status prop into a pane that owns its own.
   const discoveryState = useDiscovery(5000, open)
+  const gpuInventory = useGpuInventory(5000, open)
   const engines = snapshot?.engines ?? []
   const running = engines.filter((engine) => engine.status.type === 'Running').length
   // Running with no metrics is the missing key, and it is the failure an
@@ -202,11 +210,20 @@ export function SettingsDialog({
         : discoveryState.findings.length > 0
           ? { tone: 'warn', detail: `${discoveryState.findings.length} to review` }
           : { tone: 'on', detail: 'on, nothing found' }
+  const gpuStatus: { tone: SectionTone; detail: string } = !gpuInventory
+    ? { tone: 'unknown', detail: 'checking…' }
+    : gpuInventory.gpus.length === 0
+      ? { tone: 'off', detail: 'no GPUs detected' }
+      : {
+          tone: 'on',
+          detail: `${gpuInventory.gpus.filter((gpu) => gpu.enabled).length}/${gpuInventory.gpus.length} GPUs monitored`,
+        }
   const STATUSES: Record<SettingsPaneId, { tone: SectionTone; detail: string }> = {
     engines: engineStatus,
     discovery: discoveryStatus,
     export: hecStatus,
     logging: loggingStatus,
+    gpus: gpuStatus,
   }
 
   const dirtySections = SECTIONS.filter((entry) => dirtyPanes[entry.id])
@@ -264,6 +281,9 @@ export function SettingsDialog({
     ),
     logging: (
       <LoggingSettingsSection open={open} document={document} readOnly={readOnly} save={save} onReport={report} />
+    ),
+    gpus: (
+      <GpuSettingsSection open={open} document={document} readOnly={readOnly} save={save} onReport={report} />
     ),
   }
 

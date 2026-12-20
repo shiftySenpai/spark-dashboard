@@ -4,6 +4,7 @@ mod config_store;
 #[cfg(test)]
 mod deploy_files;
 mod engines;
+mod gpus;
 mod hec;
 mod metrics;
 mod server;
@@ -407,12 +408,22 @@ async fn run_server_inner(args: RunArgs) -> Result<(), Box<dyn std::error::Error
     ));
 
     // Pass engine_state to metrics collector so it includes engines in snapshots
+    // The GPU monitor selection is host-wide like the engine files: which
+    // cards an operator switched off survives restarts, and the collector
+    // applies it live, one tick after a toggle.
+    let gpu_monitor_path = std::path::PathBuf::from(&args.state_dir).join("gpu-monitor.json");
+    let gpu_disabled: gpus::SharedGpuDisabled =
+        Arc::new(RwLock::new(gpus::load_disabled(&gpu_monitor_path).await));
+    let gpu_inventory: gpus::SharedGpuInventory =
+        Arc::new(RwLock::new(gpus::GpuInventory::default()));
     tokio::spawn(metrics::metrics_collector(
         tx.clone(),
         args.poll_interval,
         args.gpu_index,
         args.simulate_gpus,
         engine_state.clone(),
+        gpu_disabled.clone(),
+        gpu_inventory.clone(),
     ));
 
     // Enable the log viewer if the opt-in flag was passed (Linux only).
@@ -547,6 +558,9 @@ async fn run_server_inner(args: RunArgs) -> Result<(), Box<dyn std::error::Error
         engine_endpoints,
         engine_endpoints_path,
         discovery,
+        gpu_inventory,
+        gpu_disabled,
+        gpu_monitor_path,
         hec_path,
         hec_insecure: args.hec_insecure,
         export_status,

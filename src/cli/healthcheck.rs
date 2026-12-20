@@ -63,6 +63,11 @@ mod tests {
                 crate::engines::lanscan::DiscoveryConfig::default(),
                 dir.path().join("engine-discovery.json"),
             ),
+            gpu_inventory: std::sync::Arc::new(tokio::sync::RwLock::new(
+                crate::gpus::GpuInventory::default(),
+            )),
+            gpu_disabled: std::sync::Arc::new(tokio::sync::RwLock::new(Vec::<u32>::new())),
+            gpu_monitor_path: dir.path().join("gpu-monitor.json"),
             hec_path: dir.path().join("hec.json"),
             hec_insecure: false,
             export_status: std::sync::Arc::new(tokio::sync::Mutex::new(

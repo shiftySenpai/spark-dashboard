@@ -54,6 +54,14 @@ pub struct AppState {
     /// sweep saw. `<state-dir>/engine-discovery.json`, host-wide like the key and
     /// endpoint files, because an internal host list is not per-dashboard state.
     pub discovery: std::sync::Arc<crate::engines::lanscan::DiscoveryState>,
+    /// Every detected GPU (enabled or not) plus the collector-tool probe, the
+    /// Settings dialog's GPU pane reads. Published by the collector task.
+    pub gpu_inventory: crate::gpus::SharedGpuInventory,
+    /// The disabled GPU indices, applied by the collector each tick. Written
+    /// by `PUT /api/gpus/config`, mirrored in `gpu_monitor_path`.
+    pub gpu_disabled: crate::gpus::SharedGpuDisabled,
+    /// Path to `<state-dir>/gpu-monitor.json` — the host-wide GPU selection.
+    pub gpu_monitor_path: PathBuf,
     /// Path to the shared HEC configuration file. Every instance on the host
     /// reads and writes this same file, so the HEC target is configured once,
     /// independent of each instance's per-instance dashboard document.
@@ -112,6 +120,11 @@ pub fn create_router(state: AppState) -> Router {
         .route("/discovery", get(get_discovery))
         .route("/discovery/config", put(put_discovery_config))
         .route("/discovery/scan", post(start_discovery_scan))
+        // GPU monitor selection: the full detected set (switched-off cards
+        // included — a hidden card must stay reachable), which collector
+        // tools exist, and the operator's toggle. Host-wide like discovery.
+        .route("/gpus", get(get_gpus))
+        .route("/gpus/config", put(put_gpus_config))
         // Read once by the header badge. Plain text, like `/healthz` —
         // the version is the whole response.
         .route("/version", get(get_version))
@@ -609,6 +622,46 @@ async fn get_discovery(State(state): State<AppState>) -> axum::Json<serde_json::
     axum::Json(state.discovery.snapshot().await)
 }
 
+/// The GPU inventory: cards, their vendor, whether the operator's selection
+/// includes them, and the availability of `nvidia-smi` / `amd-smi` / `xpu-smi`.
+async fn get_gpus(State(state): State<AppState>) -> axum::Json<crate::gpus::GpuInventory> {
+    axum::Json(state.gpu_inventory.read().await.clone())
+}
+
+/// Set which GPUs are monitored: `{disabled: [indices]}`. Validated before
+/// anything is written; on success the file and the live selection both move,
+/// so the next snapshot (one tick) reflects it without a restart.
+async fn put_gpus_config(State(state): State<AppState>, body: Bytes) -> impl IntoResponse {
+    #[derive(serde::Deserialize)]
+    struct Request {
+        #[serde(default)]
+        disabled: Vec<u32>,
+    }
+
+    if state.config.is_read_only() {
+        return read_only_response(&state);
+    }
+
+    let Ok(request) = serde_json::from_slice::<Request>(&body) else {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            "expected {disabled: [indices]}",
+        )
+            .into_response();
+    };
+
+    if let Err(err) = crate::gpus::save_disabled(&state.gpu_monitor_path, &request.disabled).await {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot write the GPU selection: {err}"),
+        )
+            .into_response();
+    }
+    *state.gpu_disabled.write().await = request.disabled.clone();
+
+    axum::Json(serde_json::json!({ "disabled": request.disabled })).into_response()
+}
+
 /// Set the switch and the target list.
 ///
 /// The targets are validated before anything is written: a target that cannot be
@@ -761,6 +814,9 @@ mod tests {
                 crate::engines::lanscan::DiscoveryConfig::default(),
                 state_dir.join("engine-discovery.json"),
             ),
+            gpu_inventory: Arc::new(RwLock::new(crate::gpus::GpuInventory::default())),
+            gpu_disabled: Arc::new(RwLock::new(Vec::new())),
+            gpu_monitor_path: state_dir.join("gpu-monitor.json"),
             hec_path: state_dir.join("hec.json"),
             hec_insecure: false,
             export_status: Arc::new(Mutex::new(ExportStatus::disabled())),
@@ -790,6 +846,54 @@ mod tests {
             .expect("request to /healthz");
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
         assert_eq!(resp.text().await.unwrap(), "ok");
+    }
+
+    #[tokio::test]
+    async fn gpus_selection_round_trips_through_the_file_and_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = spawn(dir.path()).await;
+        let client = reqwest::Client::new();
+
+        // Before the collector publishes, the pane is legitimately empty.
+        let empty: serde_json::Value = client
+            .get(format!("{base}/api/gpus"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(empty["gpus"], serde_json::json!([]));
+
+        let resp = client
+            .put(format!("{base}/api/gpus/config"))
+            .json(&serde_json::json!({ "disabled": [3, 1, 3] }))
+            .send()
+            .await
+            .unwrap();
+        assert!(resp.status().is_success());
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["disabled"], serde_json::json!([3, 1, 3]));
+
+        // Persisted for the next boot, sorted and deduped like the other
+        // host-wide files.
+        assert_eq!(
+            crate::gpus::load_disabled(&dir.path().join("gpu-monitor.json")).await,
+            vec![1, 3]
+        );
+
+        // A malformed body is rejected without touching the selection.
+        let resp = client
+            .put(format!("{base}/api/gpus/config"))
+            .body("nonsense")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            crate::gpus::load_disabled(&dir.path().join("gpu-monitor.json")).await,
+            vec![1, 3]
+        );
     }
 
     #[tokio::test]

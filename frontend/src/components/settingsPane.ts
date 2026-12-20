@@ -4,7 +4,7 @@ import type { DashboardDocument } from '@/lib/dashboard/schema'
 
 /** One tab of the Settings dialog. The id is how a pane names itself to the
  *  dialog that hosts it. */
-export type SettingsPaneId = 'engines' | 'discovery' | 'export' | 'logging'
+export type SettingsPaneId = 'engines' | 'discovery' | 'export' | 'logging' | 'gpus'
 
 /**
  * What a pane tells the dialog about itself.

@@ -1,6 +1,6 @@
 {
   "title": "Spark Dashboard (Events)",
-  "description": "spark-dashboard live monitor over plain JSON events (Export settings → Metric samples → Plain events). Searches with stats, not mstats. The metrics-mode twin is \"Spark Dashboard\".",
+  "description": "spark-dashboard live monitor over plain JSON events (Export settings → Metric samples → Plain events). Searches with stats, not mstats. The metrics-mode twin is \"Spark Dashboard (Metrics)\".",
   "inputs": {
     "input_global_trp": {
       "options": {
@@ -9,6 +9,62 @@
       },
       "title": "Global Time Range",
       "type": "input.timerange"
+    },
+    "input_engine": {
+      "type": "input.dropdown",
+      "title": "Inference engine",
+      "dataSources": {
+        "primary": "ds_input_engines"
+      },
+      "options": {
+        "items": ">frame(label, value) | prepend(formattedStatics) | objects()",
+        "token": "engine",
+        "defaultValue": "*"
+      },
+      "context": {
+        "formattedConfig": {
+          "number": {
+            "prefix": ""
+          }
+        },
+        "formattedStatics": ">statics | formatByType(formattedConfig)",
+        "statics": [
+          [
+            "All engines",
+            "*"
+          ]
+        ],
+        "label": ">primary | seriesByName(\"inference_engine\") | renameSeries(\"label\") | formatByType(formattedConfig)",
+        "value": ">primary | seriesByName(\"inference_engine\") | renameSeries(\"value\") | formatByType(formattedConfig)"
+      }
+    },
+    "input_model": {
+      "type": "input.dropdown",
+      "title": "Model",
+      "dataSources": {
+        "primary": "ds_input_models"
+      },
+      "options": {
+        "items": ">frame(label, value) | prepend(formattedStatics) | objects()",
+        "token": "model",
+        "defaultValue": "*"
+      },
+      "context": {
+        "formattedConfig": {
+          "number": {
+            "prefix": ""
+          }
+        },
+        "formattedStatics": ">statics | formatByType(formattedConfig)",
+        "statics": [
+          [
+            "All models",
+            "*"
+          ]
+        ],
+        "label": ">primary | seriesByName(\"model\") | renameSeries(\"label\") | formatByType(formattedConfig)",
+        "value": ">primary | seriesByName(\"model\") | renameSeries(\"value\") | formatByType(formattedConfig)"
+      }
     }
   },
   "defaults": {
@@ -1410,7 +1466,7 @@
     "ds_base_engine": {
       "name": "Base: engine metrics (10m, 10s buckets)",
       "options": {
-        "query": "| search index=main sourcetype=spark_dashboard inference_engine=vllm earliest=-10m | bin _time span=10s | stats avg(prompt_tokens_per_sec) AS prompt_live, avg(avg_prompt_tokens_per_sec) AS prompt_avg, avg(per_request_prompt_tps) AS prompt_perreq, avg(total_prompt_tokens) AS prompt_total, avg(tokens_per_sec) AS decode_live, avg(avg_tokens_per_sec) AS decode_avg, avg(per_request_tps) AS decode_perreq, avg(total_generation_tokens) AS decode_total, avg(ttft_ms) AS ttft, avg(e2e_latency_ms) AS e2e_ms, avg(queue_time_ms) AS queue, avg(tpot_ms) AS tpot, avg(avg_batch_size) AS batch, avg(req_running) AS active, avg(req_waiting) AS queued, avg(total_requests) AS total, avg(swapped_requests) AS swapped, avg(preemptions_total) AS preempt, avg(kv_cache_percent) AS kv, avg(prefix_cache_hit_rate) AS prefix_hit, avg(prefix_cache_queries_total) AS prefix_q, avg(spec_decode_acceptance_rate) AS tar, avg(spec_decode_accepted_tokens_total) AS accepted, avg(spec_decode_draft_tokens_total) AS draft by _time | eval ref_time=now()",
+        "query": "| search index=ai-perf-events sourcetype=spark_dashboard inference_engine=$engine$ model=$model$ earliest=-10m | bin _time span=10s | stats avg(prompt_tokens_per_sec) AS prompt_live, avg(avg_prompt_tokens_per_sec) AS prompt_avg, avg(per_request_prompt_tps) AS prompt_perreq, avg(total_prompt_tokens) AS prompt_total, avg(tokens_per_sec) AS decode_live, avg(avg_tokens_per_sec) AS decode_avg, avg(per_request_tps) AS decode_perreq, avg(total_generation_tokens) AS decode_total, avg(ttft_ms) AS ttft, avg(e2e_latency_ms) AS e2e_ms, avg(queue_time_ms) AS queue, avg(inter_token_latency_ms) AS tpot, avg(avg_batch_size) AS batch, avg(req_running) AS active, avg(req_waiting) AS queued, avg(total_requests) AS total, avg(swapped_requests) AS swapped, avg(preemptions_total) AS preempt, avg(kv_cache_percent) AS kv, avg(prefix_cache_hit_rate) AS prefix_hit, avg(prefix_cache_queries_total) AS prefix_q, avg(spec_decode_acceptance_rate) AS tar, avg(spec_decode_accepted_tokens_total) AS accepted, avg(spec_decode_draft_tokens_total) AS draft by _time | eval ref_time=now()",
         "queryParameters": {},
         "refresh": "5s"
       },
@@ -1419,7 +1475,7 @@
     "ds_base_hw": {
       "name": "Base: hardware metrics (10m, 10s buckets)",
       "options": {
-        "query": "| search index=main sourcetype=spark_dashboard earliest=-10m | bin _time span=10s | stats avg(gpu0_utilization_pct) AS util, avg(gpu0_temperature_celsius) AS temp, avg(gpu0_power_watts) AS power, avg(gpu0_memory_used_bytes) AS gpu_mem_used, avg(gpu0_memory_total_bytes) AS gpu_mem_total, avg(cpu_utilization_pct) AS cpu, avg(memory_used_bytes) AS mem_used, avg(memory_available_bytes) AS mem_avail, avg(disk_read_bytes_per_sec) AS disk_r, avg(disk_write_bytes_per_sec) AS disk_w, avg(network_rx_bytes_per_sec) AS rx, avg(network_tx_bytes_per_sec) AS tx by _time | eval ref_time=now()",
+        "query": "| search index=ai-perf-events sourcetype=spark_dashboard earliest=-10m | bin _time span=10s | stats avg(gpu0_utilization_pct) AS util, avg(gpu0_temperature_celsius) AS temp, avg(gpu0_power_watts) AS power, avg(gpu0_memory_used_bytes) AS gpu_mem_used, avg(gpu0_memory_total_bytes) AS gpu_mem_total, avg(cpu_utilization_pct) AS cpu, avg(memory_used_bytes) AS mem_used, avg(memory_available_bytes) AS mem_avail, avg(disk_read_bytes_per_sec) AS disk_r, avg(disk_write_bytes_per_sec) AS disk_w, avg(network_rx_bytes_per_sec) AS rx, avg(network_tx_bytes_per_sec) AS tx by _time | eval ref_time=now()",
         "queryParameters": {},
         "refresh": "5s"
       },
@@ -1540,7 +1596,7 @@
     "ds_eRZ5qtxj": {
       "name": "Lifetime Token Generation",
       "options": {
-        "query": "| search index=main sourcetype=spark_dashboard inference_engine=vllm | stats max(total_generation_tokens) as max_token | eval lifetime_token_gen = round(max_token,0) | table lifetime_token_gen",
+        "query": "| search index=ai-perf-events sourcetype=spark_dashboard inference_engine=$engine$ model=$model$ | stats max(total_generation_tokens) as max_token | rename max_token as lifetime_token_gen | table lifetime_token_gen",
         "queryParameters": {
           "earliest": "0",
           "latest": ""
@@ -1553,7 +1609,7 @@
     "ds_events": {
       "name": "GPU events (1h)",
       "options": {
-        "query": "| search index=main sourcetype=spark_dashboard_gpu_event earliest=-1h | head 15",
+        "query": "| search index=ai-perf-events sourcetype=spark_dashboard_gpu_event earliest=-1h | head 15",
         "queryParameters": {},
         "refresh": "30s"
       },
@@ -1568,9 +1624,9 @@
       "type": "ds.chain"
     },
     "ds_sv_feed": {
-      "name": "vLLM feed status",
+      "name": "Engine feed status",
       "options": {
-        "query": "| search index=main sourcetype=spark_dashboard inference_engine=vllm earliest=-3m | stats count(tokens_per_sec) AS c | eval status=if(c>0,\"live\",\"down\")",
+        "query": "| search index=ai-perf-events sourcetype=spark_dashboard inference_engine=$engine$ model=$model$ earliest=-3m | stats count(tokens_per_sec) AS c | eval status=if(c>0,\"live\",\"down\")",
         "queryParameters": {},
         "refresh": "5s"
       },
@@ -1579,7 +1635,7 @@
     "ds_sv_hec": {
       "name": "HEC export status",
       "options": {
-        "query": "| search index=main sourcetype=spark_dashboard spark_dashboard_connectivity_test=* earliest=-1h | eval ref_time=now() | stats count AS c, latest(_time) AS last_seen, max(ref_time) AS ref_time | eval status=if(c=0,\"unconfigured\",if(ref_time-last_seen>180,\"down\",\"live\"))",
+        "query": "| search index=ai-perf-events sourcetype=spark_dashboard spark_dashboard_connectivity_test=* earliest=-1h | eval ref_time=now() | stats count AS c, latest(_time) AS last_seen, max(ref_time) AS ref_time | eval status=if(c=0,\"unconfigured\",if(ref_time-last_seen>180,\"down\",\"live\"))",
         "queryParameters": {},
         "refresh": "5s"
       },
@@ -1592,11 +1648,31 @@
         "query": "| stats avg(util) AS util, avg(temp) AS temp, avg(power) AS power, avg(gpu_mem_used) AS mem_used, avg(gpu_mem_total) AS mem_total, avg(cpu) AS cpu, avg(mem_used) AS mem_used_sys, avg(mem_avail) AS mem_avail, avg(disk_r) AS r, avg(disk_w) AS w, avg(rx) AS rx, avg(tx) AS tx, latest(_time) AS last_seen, max(ref_time) AS ref_time | eval mem_used_gb=round(mem_used/1073741824,1), mem_total_gb=round(mem_total/1073741824,1), used_gb=round(mem_used_sys/1073741824,1), avail_gb=round(mem_avail/1073741824,1), r_mbs=round(r/1048576,1), w_mbs=round(w/1048576,1), rx_mbs=round(rx/1048576,2), tx_mbs=round(tx/1048576,2), stale=if(isnull(last_seen) OR ref_time-last_seen>120, 1, 0), util=if(stale=1, 0, util), temp=if(stale=1, 0, temp), power=if(stale=1, 0, power), mem_used_gb=if(stale=1, 0, mem_used_gb), mem_total_gb=if(stale=1, 0, mem_total_gb), cpu=if(stale=1, 0, cpu), used_gb=if(stale=1, 0, used_gb), avail_gb=if(stale=1, 0, avail_gb), r_mbs=if(stale=1, 0, r_mbs), w_mbs=if(stale=1, 0, w_mbs), rx_mbs=if(stale=1, 0, rx_mbs), tx_mbs=if(stale=1, 0, tx_mbs) | fields - last_seen, stale, ref_time"
       },
       "type": "ds.chain"
+    },
+    "ds_input_engines": {
+      "name": "Dropdown: detected engines",
+      "type": "ds.search",
+      "options": {
+        "query": "| search index=ai-perf-events sourcetype=spark_dashboard earliest=-7d | stats count by inference_engine | fields inference_engine | sort inference_engine",
+        "queryParameters": {},
+        "refresh": "300s"
+      }
+    },
+    "ds_input_models": {
+      "name": "Dropdown: detected models",
+      "type": "ds.search",
+      "options": {
+        "query": "| search index=ai-perf-events sourcetype=spark_dashboard inference_engine=$engine$ earliest=-7d | stats count by model | fields model | sort model",
+        "queryParameters": {},
+        "refresh": "300s"
+      }
     }
   },
   "layout": {
     "globalInputs": [
-      "input_global_trp"
+      "input_global_trp",
+      "input_engine",
+      "input_model"
     ],
     "layoutDefinitions": {
       "layout_1": {

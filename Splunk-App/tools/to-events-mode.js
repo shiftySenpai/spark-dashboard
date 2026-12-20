@@ -40,8 +40,14 @@
  * Both installable views are re-emitted here so the app tree can never drift
  * from the two dashboard JSONs by hand.
  *
- * Env: EVENTS_INDEX (default "main") — the index the exporter's events mode
- * writes to; SOURCETYPE is fixed by the exporter (`spark_dashboard`).
+ * The engine/model **dropdown inputs** are copied verbatim apart from their
+ * index: their option lists are plain searches (`stats count by
+ * inference_engine`), which work in both modes because a metric event carries
+ * `inference_engine`/`model` as searchable dimension fields too.
+ *
+ * Env: EVENTS_INDEX (default "ai-perf-events") — the index the exporter's
+ * events mode writes to; SOURCETYPE is fixed by the exporter
+ * (`spark_dashboard`).
  */
 const fs = require('fs');
 const path = require('path');
@@ -50,7 +56,7 @@ const ROOT = path.resolve(__dirname, '..');
 const SRC = path.join(ROOT, 'dashboards/spark-dashboard.json');
 const OUT = path.join(ROOT, 'dashboards/spark-dashboard-events.json');
 const VIEW = path.join(ROOT, 'app/spark_dashboard/default/data/ui/views/spark_dashboard_events.xml');
-const EVENTS_INDEX = process.env.EVENTS_INDEX || 'main';
+const EVENTS_INDEX = process.env.EVENTS_INDEX || 'ai-perf-events';
 const SOURCETYPE = 'spark_dashboard';
 
 /** `gpu0.utilization_pct` → `gpu0_utilization_pct` (the exporter's flatten). */
@@ -90,10 +96,15 @@ function parsePairs(query) {
   return pairs;
 }
 
-/** id → rewritten query. Anything absent from this map is copied verbatim. */
+/**
+ * id → rewritten query. Anything absent from this map is copied verbatim.
+ * NON_MSTATS also reaches the switch for sources that are already searches
+ * but still name the metrics index and must follow EVENTS_INDEX.
+ */
+const NON_MSTATS = new Set(['ds_events', 'ds_input_engines', 'ds_input_models']);
 function rewrite(id, source) {
   const query = source.options.query;
-  if (!/\bmstats\b/i.test(query)) return query; // ds_events is already a search
+  if (!/\bmstats\b/i.test(query) && !NON_MSTATS.has(id)) return query;
 
   const span = query.match(/span=(\w+)/)?.[1] ?? '10s';
   const earliest = query.match(/earliest=(-?\w+)/)?.[1] ?? '-10m';
@@ -109,11 +120,31 @@ function rewrite(id, source) {
         tail: '| eval ref_time=now()',
       });
 
+    case 'ds_events':
+      // GPU events always ride the events index, in either mode.
+      return (
+        `| search index=${EVENTS_INDEX} sourcetype=spark_dashboard_gpu_event earliest=-1h` +
+        ' | head 15'
+      );
+
+    case 'ds_input_engines':
+      return (
+        `| search index=${EVENTS_INDEX} sourcetype=${SOURCETYPE} earliest=-7d` +
+        ' | stats count by inference_engine | fields inference_engine | sort inference_engine'
+      );
+
+    case 'ds_input_models':
+      return (
+        `| search index=${EVENTS_INDEX} sourcetype=${SOURCETYPE} inference_engine=$engine$ earliest=-7d` +
+        ' | stats count by model | fields model | sort model'
+      );
+
     case 'ds_sv_feed':
       // "is anything arriving" over the last 3 minutes — count of samples that
       // carry the engine's decode-rate field, which is what the metric counted.
+      // The dropdown tokens arrive as `$engine$`/`$model$` from the inputs.
       return (
-        `| search index=${EVENTS_INDEX} sourcetype=${SOURCETYPE} inference_engine=vllm earliest=-3m` +
+        `| search index=${EVENTS_INDEX} sourcetype=${SOURCETYPE} inference_engine=$engine$ model=$model$ earliest=-3m` +
         ' | stats count(tokens_per_sec) AS c' +
         ' | eval status=if(c>0,"live","down")'
       );
@@ -134,7 +165,7 @@ function rewrite(id, source) {
       // No inline `earliest`: this source carries its own queryParameters
       // (earliest=0), exactly as the metrics version did.
       return (
-        `| search index=${EVENTS_INDEX} sourcetype=${SOURCETYPE} inference_engine=vllm` +
+        `| search index=${EVENTS_INDEX} sourcetype=${SOURCETYPE} inference_engine=$engine$ model=$model$` +
         ' | stats max(total_generation_tokens) as max_token' +
         ' | rename max_token as lifetime_token_gen' +
         ' | table lifetime_token_gen'
@@ -197,13 +228,13 @@ for (const [id, source] of Object.entries(dash.dataSources)) {
 dash.title = 'Spark Dashboard (Events)';
 dash.description =
   'spark-dashboard live monitor over plain JSON events (Export settings → Metric samples → Plain events). ' +
-  'Searches with stats, not mstats. The metrics-mode twin is "Spark Dashboard".';
+  'Searches with stats, not mstats. The metrics-mode twin is "Spark Dashboard (Metrics)".';
 
 fs.writeFileSync(OUT, JSON.stringify(dash, null, 2) + '\n');
 fs.mkdirSync(path.dirname(VIEW), { recursive: true });
-fs.writeFileSync(VIEW, viewXml(dash, 'Spark Dashboard (Events)'));
+fs.writeFileSync(VIEW, viewXml(dash, 'Spark Dashboard')); // nav default
 const CANON_VIEW = path.join(ROOT, 'app/spark_dashboard/default/data/ui/views/spark_dashboard.xml');
-fs.writeFileSync(CANON_VIEW, viewXml(JSON.parse(SRC_RAW), 'Spark Dashboard'));
+fs.writeFileSync(CANON_VIEW, viewXml(JSON.parse(SRC_RAW), 'Spark Dashboard (Metrics)'));
 
 console.log(`index: ${EVENTS_INDEX}  sourcetype: ${SOURCETYPE}`);
 console.log(`data sources: ${Object.keys(dash.dataSources).length} (${rewritten} rewritten to stats, ${Object.keys(dash.dataSources).length - rewritten} copied)`);

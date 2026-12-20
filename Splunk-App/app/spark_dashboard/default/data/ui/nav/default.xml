@@ -1,8 +1,8 @@
 <nav>
-  <view name="spark_dashboard" default="true">
+  <view name="spark_dashboard_events" default="true">
     <label>Spark Dashboard</label>
   </view>
-  <view name="spark_dashboard_events">
-    <label>Spark Dashboard (Events)</label>
+  <view name="spark_dashboard">
+    <label>Spark Dashboard (Metrics)</label>
   </view>
 </nav>

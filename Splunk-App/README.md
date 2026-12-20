@@ -15,20 +15,28 @@ original web UI for comparison.
 
 ## Two dashboards, two exporter modes
 
-The app ships **Spark Dashboard** (the canonical definition: `mstats` over a
-metrics index) and **Spark Dashboard (Events)**, for an exporter configured
-with `export.hec.metrics_mode = "events"` — one plain JSON event per sample in
-an ordinary index, where `mstats` returns nothing. The twin is *generated*, not
-maintained by hand:
+The app ships **Spark Dashboard (Events)** as the default view — plain JSON
+events (one per sample) in an ordinary index (`ai-perf-events`), searched with
+`stats` — and **Spark Dashboard (Metrics)** for an exporter configured with
+`export.hec.metrics_mode = "metrics"` (Splunk's multi-metric format into
+`ai-perf`, where `mstats` is the right tool). Both dashboards carry the same
+**Inference engine** and **Model** dropdowns: option lists come from a plain
+`stats count by inference_engine` / `… by model` over the last 7 days, so the
+menus show exactly the engines the exporter currently detects (`infernix`,
+`strata`, `llamacpp`, `vllm`, …), and both default to *All* (`*`). The Model
+list narrows with the selected engine. The twin is *generated*, not maintained
+by hand:
 
 ```bash
-node tools/to-events-mode.js            # EVENTS_INDEX=ai-perf-events node tools/to-events-mode.js
+node tools/to-events-mode.js            # EVENTS_INDEX=other-index node tools/to-events-mode.js
 ```
 
-It rewrites only the five `mstats` sources (`| search index=… sourcetype=spark_dashboard
+It rewrites only the eight sources that name a metric (`| mstats …` bases →
+`| search index=… sourcetype=spark_dashboard …
 | bin _time span=10s | stats avg(gpu0_utilization_pct) AS util, … by _time`),
-preserving every `AS` alias, so the 16 chains, 84 visualizations and the
-absolute layout are copied byte-for-byte. The flattened field names are the
+preserving every `AS` alias and the `$engine$`/`$model$` dropdown tokens, so
+the 16 chains, 84 visualizations and the absolute layout are copied
+byte-for-byte. The flattened field names are the
 exporter's contract (`src/hec.rs::event_field_name`). An `mstats` source the
 tool does not know makes it **fail** rather than emit a panel that silently
 renders nothing — so after adding a data source, extend the tool and re-run it.
@@ -85,9 +93,11 @@ Splunk-App/
 
 ## Data requirements
 
-The live HEC exporter (`src/hec.rs` in the main project) must be running,
-posting to index `ai-perf` (Splunk metrics data model, `event:"metric"` +
-`metric_name:*`) and GPU events to index `main`
+The live HEC exporter (`src/hec.rs` in the main project) must be running.
+Events mode (the default here) posts one plain JSON event per sample to index
+`ai-perf-events` (`sourcetype=spark_dashboard`); metrics mode posts Splunk
+metric events to `ai-perf` (`event:"metric"` + `metric_name:*`). GPU events go
+to the configured events index either way
 (`sourcetype=spark_dashboard_gpu_event`).
 
 Metrics used (all `avg()` over a rolling window):
@@ -96,8 +106,8 @@ Metrics used (all `avg()` over a rolling window):
 |---|---|
 | GPU `i` | `gpu{i}.utilization_pct`, `gpu{i}.temperature_celsius`, `gpu{i}.power_watts`, `gpu{i}.memory_used_bytes`, `gpu{i}.memory_total_bytes` |
 | System | `cpu.utilization_pct`, `memory.used_bytes`, `memory.available_bytes`, `disk.read_bytes_per_sec`, `disk.write_bytes_per_sec`, `network.rx_bytes_per_sec`, `network.tx_bytes_per_sec` |
-| Engine (vLLM) | `inference_engine=vllm` events, bare names: `{prompt_tokens_per_sec, avg_prompt_tokens_per_sec, per_request_prompt_tps, total_prompt_tokens, tokens_per_sec, avg_tokens_per_sec, per_request_tps, total_generation_tokens, ttft_ms, e2e_latency_ms, queue_time_ms, tpot_ms, avg_batch_size, req_running, req_waiting, total_requests, swapped_requests, preemptions_total, kv_cache_percent, prefix_cache_hit_rate, prefix_cache_queries_total, spec_decode_acceptance_rate, spec_decode_accepted_tokens_total, spec_decode_draft_tokens_total}`, plus the `model` field (the served model; the launch alias when the operator set one) |
-| Liveness | `count(tokens_per_sec)` on `inference_engine=vllm` (feed pill, 3 m); HEC pill = `avg(spark_dashboard.connectivity.test)` (5 m) — shows **"unconfigured"** while no recent value exists; that metric is only emitted on the manual "Test" click in the web UI, so a rolling "live" is impossible with it |
+| Engine (any detected engine: vllm, sglang, ollama, llamacpp, strata, infernix, basalt) | `inference_engine`/`model` identity fields, bare names: `{prompt_tokens_per_sec, avg_prompt_tokens_per_sec, per_request_prompt_tps, total_prompt_tokens, tokens_per_sec, avg_tokens_per_sec, per_request_tps, total_generation_tokens, ttft_ms, e2e_latency_ms, queue_time_ms, inter_token_latency_ms, avg_batch_size, req_running, req_waiting, total_requests, swapped_requests, preemptions_total, kv_cache_percent, prefix_cache_hit_rate, prefix_cache_queries_total, spec_decode_acceptance_rate, spec_decode_accepted_tokens_total, spec_decode_draft_tokens_total}`, plus the `model` field (the served model; the launch alias when the operator set one). The inter-token tile reads `inter_token_latency_ms`, **not** `tpot_ms` — only vLLM's adapter ever fills `tpot_ms`, while every engine fills `inter_token_latency_ms` |
+| Liveness | `count(tokens_per_sec)` on the selected engine (feed pill, 3 m); HEC pill = `avg(spark_dashboard.connectivity.test)` (5 m) — shows **"unconfigured"** while no recent value exists; that metric is only emitted on the manual "Test" click in the web UI, so a rolling "live" is impossible with it |
 
 ## Install
 
@@ -132,13 +142,16 @@ app's **default** context (`default/data/ui/views/`).
 
 - 83 visualizations: 34 single-value, 3 radial gauges, 14 line charts,
   16 markdown labels, 15 rectangles, 1 table.
-- **21 data sources in the base+chain layout** (perf-tuned 2026-08-22, see
+- **24 data sources in the base+chain layout** (perf-tuned 2026-08-22, see
   `perf/REPORT.md`): 2 `ds.search` bases — `ds_base_engine` (24 bare engine
-  columns, `inference_engine=vllm` in the WHERE) and `ds_base_hw` (12 hardware columns), each
+  columns, filtered by the dropdown tokens `inference_engine=$engine$ AND
+  model=$model$`) and `ds_base_hw` (12 hardware columns), each
   `mstats ... span=10s where index=ai-perf earliest=-10m`, `refresh: 5s` — plus
   **16 `ds.chain` sources** (`options.extend` → a base; 14 chart chains
   `| fields _time, <cols>` + the chart's original eval/fields tail, 2 single-value
-  chains `| stats avg(...)`), and 3 standalone `ds.search` (events 24 h, feed
+  chains `| stats avg(...)`), 2 dropdown option-list sources (`ds_input_engines`,
+  `ds_input_models` — plain searches, identical in both modes apart from the
+  index), and 3 standalone `ds.search` (events, feed
   3 m, HEC 5 m). Chains inherit the base refresh and run in-process (0 extra
   search jobs): the server executes **5 jobs per 5 s cycle** instead of 27
   (−81 % jobs, −70 % server time, −87 % scanned buckets, measured live).
@@ -148,12 +161,18 @@ app's **default** context (`default/data/ui/views/`).
 - Global time input defaults to **Last 15 minutes** — a superset of the
   per-panel rolling windows (10 m bases for single-values and charts) embedded
   in each base query.
+- Two `input.dropdown` inputs (`input_engine` → token `engine`, `input_model`
+  → token `model`) sit in `layout.globalInputs`; both default to *All* (`*`,
+  a static entry). The engine base and the engine-scoped standalones carry
+  `$engine$`/`$model$` in their WHERE/search filters; the hardware base does
+  not, because the exporter repeats the host fields in every engine event, so
+  `avg()` is identical regardless of which engine is selected.
 
 ### Query patterns (verified live on Splunk 10.4)
 
 ```spl
 # BASE search (ds.search, refresh 5s) — one wide mstats per domain
-| mstats avg(prompt_tokens_per_sec) AS prompt_live, avg(tokens_per_sec) AS decode_live, ... span=10s where index=ai-perf AND inference_engine=vllm earliest=-10m
+| mstats avg(prompt_tokens_per_sec) AS prompt_live, avg(tokens_per_sec) AS decode_live, ... span=10s where index=ai-perf AND inference_engine=$engine$ AND model=$model$ earliest=-10m
 
 # CHAIN (ds.chain, options.extend = the base; NO refresh of its own)
 | fields _time, prompt_live, prompt_avg, prompt_perreq

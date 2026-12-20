@@ -39,6 +39,9 @@ export interface InferenceRequestData {
 export interface GpuMetrics {
   index?: number | null
   name: string | null
+  /** Who made the card ("nvidia" | "amd" | "intel"), from the collector's
+   *  PCI ID; absent on simulated GPUs and pre-vendor snapshots. */
+  vendor?: string | null
   utilization_percent: number | null
   memory_total_bytes?: number | null
   memory_used_bytes?: number | null

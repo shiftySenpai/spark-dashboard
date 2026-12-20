@@ -9,6 +9,7 @@ import { HardwarePanelBody } from './HardwarePanelBody'
 import { MultiGpuPanelBody } from './MultiGpuPanelBody'
 import { useGpuPanelSeries, useGpuColumns } from './useGpuPanel'
 import type { PanelContentProps } from '../panelRegistry'
+import { gpuVendorMeta } from '@/lib/gpuVendor'
 
 /**
  * One GPU's power draw. The gauge scales against the hardware limit when the
@@ -26,6 +27,7 @@ export function GpuPowerPanel({ panel }: PanelContentProps) {
           index: c.index,
           name: c.name,
           engines: c.engines,
+          gpu: c.gpu,
           value: c.gpu.power_watts === null ? null : Math.round(c.gpu.power_watts),
           unit: 'W',
           data: c.data,
@@ -47,6 +49,7 @@ export function GpuPowerPanel({ panel }: PanelContentProps) {
   return (
     <HardwarePanelBody
       device={resolution.gpu.name}
+      deviceVendor={gpuVendorMeta(resolution.gpu)}
       engines={resolution.engines}
       compact={
         <HBar

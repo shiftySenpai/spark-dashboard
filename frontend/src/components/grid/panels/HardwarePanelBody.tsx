@@ -1,13 +1,17 @@
 import type { ReactNode } from 'react'
 import { useElementSize } from '@/hooks/useElementSize'
-import { usePanelDevice, usePanelEngines } from '../panelDevice'
+import { usePanelDevice, usePanelDeviceVendor, usePanelEngines } from '../panelDevice'
 import { gaugeSizePx, hardwarePanelMode } from './mode'
 import type { EngineType } from '@/types/metrics'
+import type { GpuVendorMeta } from '@/lib/gpuVendor'
 
 interface HardwarePanelBodyProps {
   /** The hardware this panel is reading: the GPU model, the CPU model, the
    *  disk or interface name. Shown by the frame, on the title row. */
   device?: string | null
+  /** The GPU vendor whose mark and colour the device name wears — GPU
+   *  panels only; a CPU or disk name passes no vendor. */
+  deviceVendor?: GpuVendorMeta | null
   /** The inference engine(s) running on this panel's GPU — the frame wears
    *  their marks on the title row, beside the device. */
   engines?: EngineType[]
@@ -37,6 +41,7 @@ interface HardwarePanelBodyProps {
  */
 export function HardwarePanelBody({
   device,
+  deviceVendor,
   engines,
   compact,
   gauge,
@@ -46,6 +51,7 @@ export function HardwarePanelBody({
   const [ref, size] = useElementSize<HTMLDivElement>()
   const mode = hardwarePanelMode(size)
   usePanelDevice(device)
+  usePanelDeviceVendor(deviceVendor)
   usePanelEngines(engines)
 
   return (

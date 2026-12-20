@@ -7,6 +7,7 @@ import { HardwarePanelBody } from './HardwarePanelBody'
 import { MultiGpuPanelBody } from './MultiGpuPanelBody'
 import { useGpuPanelSeries, useGpuColumns } from './useGpuPanel'
 import type { PanelContentProps } from '../panelRegistry'
+import { gpuVendorMeta } from '@/lib/gpuVendor'
 
 /** One GPU's graphics clock: the current speed as a headline, plus its trend. */
 export function GpuClockPanel({ panel }: PanelContentProps) {
@@ -20,6 +21,7 @@ export function GpuClockPanel({ panel }: PanelContentProps) {
           index: c.index,
           name: c.name,
           engines: c.engines,
+          gpu: c.gpu,
           value: c.gpu.clock_graphics_mhz === null ? null : Math.round(c.gpu.clock_graphics_mhz),
           unit: 'MHz',
           data: c.data,
@@ -35,6 +37,7 @@ export function GpuClockPanel({ panel }: PanelContentProps) {
   return (
     <HardwarePanelBody
       device={resolution.gpu.name}
+      deviceVendor={gpuVendorMeta(resolution.gpu)}
       engines={resolution.engines}
       compact={
         <MetricRow label={label} value={mhz === null ? null : String(Math.round(mhz))} unit="MHz" />

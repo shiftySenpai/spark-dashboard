@@ -10,6 +10,7 @@ import { HardwarePanelBody } from './HardwarePanelBody'
 import { MultiGpuPanelBody } from './MultiGpuPanelBody'
 import { useGpuPanelSeries, useGpuColumns } from './useGpuPanel'
 import type { PanelContentProps } from '../panelRegistry'
+import { gpuVendorMeta } from '@/lib/gpuVendor'
 
 /**
  * One GPU's own memory: the used share of the device pool, with the two figures
@@ -33,6 +34,7 @@ export function GpuMemoryPanel({ panel }: PanelContentProps) {
             index: c.index,
             name: c.name,
             engines: c.engines,
+            gpu: c.gpu,
             value: pct,
             displayValue:
               pct === null
@@ -75,6 +77,7 @@ export function GpuMemoryPanel({ panel }: PanelContentProps) {
   return (
     <HardwarePanelBody
       device={gpu.name}
+      deviceVendor={gpuVendorMeta(gpu)}
       engines={resolution.engines}
       compact={<HBar label={label} unit="%" segments={segments} />}
       gauge={(sizePx) => <ArcGauge label={label} unit="%" segments={segments} size={sizePx} />}

@@ -113,6 +113,7 @@ pub fn empty_gpu_metrics() -> GpuMetrics {
     GpuMetrics {
         index: None,
         name: None,
+        vendor: None,
         utilization_percent: None,
         memory_total_bytes: None,
         memory_used_bytes: None,
@@ -214,6 +215,7 @@ fn collect_gpu_metrics_for_device(index: u32, device: &nvml_wrapper::Device) -> 
     GpuMetrics {
         index: Some(index),
         name,
+        vendor: Some("nvidia".to_string()),
         utilization_percent,
         memory_total_bytes,
         memory_used_bytes,
@@ -227,6 +229,202 @@ fn collect_gpu_metrics_for_device(index: u32, device: &nvml_wrapper::Device) -> 
         pcie_rx_bytes_per_sec,
         pcie_tx_bytes_per_sec,
     }
+}
+
+// ---------------------------------------------------------------------------
+// AMD and Intel GPUs: DRM sysfs, then the vendor's own CLI
+// ---------------------------------------------------------------------------
+//
+// NVML speaks to NVIDIA cards only, so an AMD or Intel host would otherwise
+// show no GPU at all. amdgpu exposes its story under `/sys/class/drm`: every
+// value below is a small file read, no new dependency, and no card is
+// claimed unless its PCI vendor ID says AMD or Intel. The richer vendor
+// paths — `amd_smi` and `xpu_smi` — then upgrade what sysfs started; both
+// tools are documented as requirements in the README, and both are optional.
+
+/// AMD's PCI vendor ID, as `card*/device/vendor` spells it — one of the two
+/// IDs that claim a DRM card for a vendor this dashboard colours.
+const PCI_VENDOR_AMD: u16 = 0x1002;
+/// Intel's PCI vendor ID.
+const PCI_VENDOR_INTEL: u16 = 0x8086;
+
+/// The AMD cards on this host, numbered on after every NVML device.
+#[cfg(target_os = "linux")]
+pub fn collect_amd_metrics(base_index: u32) -> Vec<GpuMetrics> {
+    collect_amd_metrics_from(std::path::Path::new("/sys/class/drm"), base_index)
+}
+
+/// The Intel cards on this host — the driver exposes almost no numbers,
+/// so these are name-and-vendor until `xpu_smi` fills them (XPU Manager is
+/// optional; see the README).
+#[cfg(target_os = "linux")]
+pub fn collect_intel_cards(base_index: u32) -> Vec<GpuMetrics> {
+    collect_intel_cards_from(std::path::Path::new("/sys/class/drm"), base_index)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn collect_amd_metrics_from(drm_root: &std::path::Path, base_index: u32) -> Vec<GpuMetrics> {
+    vendor_cards(sysfs_gpus_from(drm_root, base_index), "amd", base_index)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn collect_intel_cards_from(drm_root: &std::path::Path, base_index: u32) -> Vec<GpuMetrics> {
+    vendor_cards(sysfs_gpus_from(drm_root, base_index), "intel", base_index)
+}
+
+/// Keep one vendor's cards and renumber them densely from `base_index`: the
+/// two collectors are invoked with bases that assume a dense list (Intel
+/// after AMD's count), and interleaved DRM card numbers must not leave a
+/// gap the fictive GPUs could collide with.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn vendor_cards(cards: Vec<GpuMetrics>, vendor: &str, base_index: u32) -> Vec<GpuMetrics> {
+    cards
+        .into_iter()
+        .filter(|gpu| gpu.vendor.as_deref() == Some(vendor))
+        .enumerate()
+        .map(|(position, mut gpu)| {
+            gpu.index = Some(base_index + position as u32);
+            gpu
+        })
+        .collect()
+}
+
+/// Every DRM card under `drm_root` (`/sys/class/drm` for real) whose vendor
+/// this dashboard knows (NVIDIA is NVML's and not claimed here), in
+/// `card<N>` order, numbered on from `base_index` so indices cannot collide
+/// with the devices NVML already claimed.
+///
+/// Platform-neutral with a path parameter so a unit test can seed a fake DRM
+/// tree; the non-Linux build keeps it only for that test, hence the
+/// `dead_code` allowance — same precedent as `pcie_bytes_per_sec`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn sysfs_gpus_from(drm_root: &std::path::Path, base_index: u32) -> Vec<GpuMetrics> {
+    let Ok(entries) = std::fs::read_dir(drm_root) else {
+        return Vec::new();
+    };
+    let mut cards: Vec<(u32, &'static str)> = entries
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name().to_str()?.to_string();
+            // `card0` is a card; `card1-HDMI-A-1` is a connector of one.
+            let number: u32 = name.strip_prefix("card")?.parse().ok()?;
+            let vendor = match pci_vendor_id(&drm_root.join(&name).join("device")) {
+                Some(PCI_VENDOR_AMD) => Some("amd"),
+                Some(PCI_VENDOR_INTEL) => Some("intel"),
+                _ => None,
+            }?;
+            Some((number, vendor))
+        })
+        .collect();
+    cards.sort_unstable();
+    cards
+        .iter()
+        .enumerate()
+        .map(|(position, (number, vendor))| {
+            card_metrics(
+                &drm_root.join(format!("card{number}")),
+                base_index + position as u32,
+                vendor,
+            )
+        })
+        .collect()
+}
+
+/// The PCI vendor ID a card's `device/vendor` names (`"0x1002"`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn pci_vendor_id(device_dir: &std::path::Path) -> Option<u16> {
+    u16::from_str_radix(
+        read_sysfs(device_dir.join("vendor"))?.strip_prefix("0x")?,
+        16,
+    )
+    .ok()
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn read_sysfs(path: std::path::PathBuf) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|value| value.trim().to_owned())
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn sysfs_u64(dir: &std::path::Path, file: &str) -> Option<u64> {
+    read_sysfs(dir.join(file))?.parse().ok()
+}
+
+/// A file's value from the card's hwmon directories, searched in sorted
+/// order: some cards put the fan controller in a second hwmon device, and
+/// only searching all of them finds it on those.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn hwmon_value(device_dir: &std::path::Path, file: &str) -> Option<u64> {
+    let mut hwmons: Vec<_> = std::fs::read_dir(device_dir.join("hwmon"))
+        .ok()?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .collect();
+    hwmons.sort();
+    hwmons.into_iter().find_map(|hwmon| sysfs_u64(&hwmon, file))
+}
+
+/// One card's metrics from its sysfs tree, `vendor` naming whose card it is
+/// ("amd" or "intel"). amdgpu exposes no peer for NVML's PCIe throughput
+/// counters, so those stay absent; Intel's tree carries few of these files,
+/// and every missing one is simply an absent metric.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn card_metrics(card_dir: &std::path::Path, index: u32, vendor: &str) -> GpuMetrics {
+    let device = card_dir.join("device");
+    let label = if vendor == "amd" { "AMD" } else { "Intel" };
+    // The UI colours a GPU name by its vendor, so the name carries the
+    // vendor even when `product_name` does not (or is absent entirely).
+    let name = match read_sysfs(device.join("product_name")) {
+        Some(product) if product.to_lowercase().starts_with(&format!("{label} ")) => product,
+        Some(product) => format!("{label} {product}"),
+        None => format!(
+            "{label} GPU (PCI {})",
+            read_sysfs(device.join("device")).unwrap_or_else(|| "unknown".into())
+        ),
+    };
+    // amdgpu reports no SM clock distinct from the graphics clock, so the
+    // one reading answers both questions honestly.
+    let graphics_clock_mhz =
+        read_sysfs(device.join("pp_dpm_sclk")).and_then(|t| parse_dpm_active(&t));
+    GpuMetrics {
+        index: Some(index),
+        name: Some(name),
+        vendor: Some(vendor.to_string()),
+        utilization_percent: sysfs_u64(&device, "gpu_busy_percent").map(|v| v as u32),
+        memory_total_bytes: sysfs_u64(&device, "mem_info_vram_total"),
+        memory_used_bytes: sysfs_u64(&device, "mem_info_vram_used"),
+        // hwmon units: millidegrees, microwatts, 0–255 PWM.
+        temperature_celsius: hwmon_value(&device, "temp1_input").map(|milli| milli as u32 / 1_000),
+        power_watts: hwmon_value(&device, "power1_average").map(|micro| micro as f64 / 1e6),
+        // amdgpu writes a far-fetched cap (>= 1000 W) where the card has
+        // none; a limit that high is the absence of one, not a limit.
+        power_limit_watts: hwmon_value(&device, "power1_cap")
+            .filter(|micro| *micro > 0 && *micro < 1_000_000_000)
+            .map(|micro| micro as f64 / 1e6),
+        clock_graphics_mhz: graphics_clock_mhz,
+        clock_sm_mhz: graphics_clock_mhz,
+        clock_memory_mhz: read_sysfs(device.join("pp_dpm_mclk")).and_then(|t| parse_dpm_active(&t)),
+        fan_speed_percent: hwmon_value(&device, "pwm1").map(|pwm| (pwm * 100 / 255) as u32),
+        pcie_rx_bytes_per_sec: None,
+        pcie_tx_bytes_per_sec: None,
+    }
+}
+
+/// The MHz of the active line of a `pp_dpm_sclk`/`pp_dpm_mclk` table — the
+/// entry starred as current (`" 1: 1930Mhz *"`). Kernel versions differ on
+/// where they put the star, so any starred line counts, and the MHz is the
+/// digit run right before the unit, not the level index at the line's head.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_dpm_active(table: &str) -> Option<u32> {
+    let line = table.lines().find(|line| line.contains('*'))?;
+    let before_unit = line.to_ascii_lowercase().find("hz").map(|at| &line[..at])?;
+    let digits: String = before_unit
+        .trim_end_matches(|c: char| !c.is_ascii_digit())
+        .chars()
+        .rev()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>();
+    digits.chars().rev().collect::<String>().parse().ok()
 }
 
 /// Detect GPU throttle/thermal events from NVML throttle reasons.
@@ -295,6 +493,7 @@ pub fn collect_gpu_metrics() -> GpuMetrics {
     GpuMetrics {
         index: Some(0),
         name: Some("Stub (non-Linux)".to_string()),
+        vendor: None,
         utilization_percent: None,
         memory_total_bytes: None,
         memory_used_bytes: None,
@@ -313,6 +512,112 @@ pub fn collect_gpu_metrics() -> GpuMetrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --- AMD sysfs collection, against a seeded fake DRM tree ---------------
+
+    fn write_fixture(root: &std::path::Path, rel: &str, content: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    fn fixture_root(tag: &str) -> std::path::PathBuf {
+        static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "spark-amd-{}-{}-{tag}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn amd_cards_are_claimed_by_pci_vendor_and_numbered_on_from_the_base() {
+        let root = fixture_root("claim");
+        write_fixture(&root, "card0/device/vendor", "0x10DE\n");
+        write_fixture(&root, "card1/device/vendor", "0x1002\n");
+        write_fixture(&root, "card1-HDMI-A-1/device/vendor", "0x1002\n");
+        write_fixture(&root, "card1/device/product_name", "Radeon RX 7900 XTX\n");
+        write_fixture(&root, "card1/device/gpu_busy_percent", "37\n");
+        write_fixture(&root, "card1/device/mem_info_vram_total", "17179869184\n");
+        write_fixture(&root, "card1/device/mem_info_vram_used", "4294967296\n");
+        write_fixture(&root, "card1/device/hwmon/hwmon0/temp1_input", "54000\n");
+        write_fixture(
+            &root,
+            "card1/device/hwmon/hwmon0/power1_average",
+            "123400000\n",
+        );
+        write_fixture(&root, "card1/device/hwmon/hwmon0/power1_cap", "280000000\n");
+        write_fixture(&root, "card1/device/hwmon/hwmon1/pwm1", "51\n");
+        write_fixture(
+            &root,
+            "card1/device/pp_dpm_sclk",
+            " 0: 500Mhz\n 1: 1930Mhz *\n",
+        );
+        write_fixture(
+            &root,
+            "card1/device/pp_dpm_mclk",
+            " 0: 96Mhz\n 1: 2000Mhz *\n",
+        );
+        write_fixture(&root, "card2/device/vendor", "0x1002\n");
+        write_fixture(&root, "card2/device/device", "0x744C\n");
+        write_fixture(&root, "card3/device/vendor", "0x8086\n");
+        write_fixture(&root, "card3/device/device", "0x56A0\n");
+
+        let gpus = collect_amd_metrics_from(&root, 2);
+        let intel = collect_intel_cards_from(&root, 4);
+        std::fs::remove_dir_all(&root).ok();
+
+        assert_eq!(
+            gpus.len(),
+            2,
+            "an NVIDIA card, a connector and an Intel card are not AMD cards"
+        );
+        let card = &gpus[0];
+        assert_eq!(card.index, Some(2));
+        assert_eq!(card.vendor.as_deref(), Some("amd"));
+        assert_eq!(card.name.as_deref(), Some("AMD Radeon RX 7900 XTX"));
+        assert_eq!(card.utilization_percent, Some(37));
+        assert_eq!(card.memory_total_bytes, Some(17_179_869_184));
+        assert_eq!(card.memory_used_bytes, Some(4_294_967_296));
+        assert_eq!(card.temperature_celsius, Some(54));
+        assert_eq!(card.power_watts, Some(123.4));
+        assert_eq!(card.power_limit_watts, Some(280.0));
+        assert_eq!(card.clock_graphics_mhz, Some(1930));
+        assert_eq!(card.clock_sm_mhz, Some(1930));
+        assert_eq!(card.clock_memory_mhz, Some(2000));
+        assert_eq!(card.fan_speed_percent, Some(20));
+        assert_eq!(card.pcie_rx_bytes_per_sec, None);
+
+        // A bare card is still an AMD GPU; it just says so with what it has.
+        assert_eq!(gpus[1].index, Some(3));
+        assert_eq!(gpus[1].name.as_deref(), Some("AMD GPU (PCI 0x744C)"));
+        assert_eq!(gpus[1].utilization_percent, None);
+        assert_eq!(gpus[1].temperature_celsius, None);
+
+        // The Intel card is claimed too — name, vendor and index, no numbers
+        // until xpu-smi fills them.
+        assert_eq!(intel.len(), 1);
+        assert_eq!(intel[0].index, Some(4));
+        assert_eq!(intel[0].vendor.as_deref(), Some("intel"));
+        assert_eq!(intel[0].name.as_deref(), Some("Intel GPU (PCI 0x56A0)"));
+        assert_eq!(intel[0].utilization_percent, None);
+    }
+
+    #[test]
+    fn no_drm_tree_no_amd_cards() {
+        assert!(
+            collect_amd_metrics_from(std::path::Path::new("/nonexistent-drm-root"), 0).is_empty()
+        );
+    }
+
+    #[test]
+    fn dpm_active_reads_the_starred_clock_not_the_level() {
+        assert_eq!(parse_dpm_active(" 0: 500Mhz\n 1: 1930Mhz *\n"), Some(1930));
+        assert_eq!(parse_dpm_active("*0: 2500MHz\n 1: 96Mhz\n"), Some(2500));
+        assert_eq!(parse_dpm_active(" 0: 500Mhz\n"), None);
+    }
 
     #[cfg(target_os = "linux")]
     mod linux_tests {

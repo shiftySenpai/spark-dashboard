@@ -1,6 +1,42 @@
 import { endpointHost } from '@/lib/engineEndpoints'
+import { gpuVendorMeta } from '@/lib/gpuVendor'
 import type { ProviderLogo } from '@/lib/providerLogo'
-import type { DeploymentMode } from '@/types/metrics'
+import type { DeploymentMode, GpuMetrics } from '@/types/metrics'
+
+/**
+ * A GPU's name wearing its vendor's mark and colour: `<mark> <name>`, the
+ * way the title row reads. No mark for an unknown vendor — the name renders
+ * exactly as plain as before (`fallbackClass` is where the caller's own
+ * muted colour goes), never a badge borrowed from the wrong brand.
+ */
+export function GpuDeviceLabel({
+  gpu,
+  text,
+  className = '',
+}: {
+  gpu: Pick<GpuMetrics, 'name' | 'vendor'>
+  text: string
+  className?: string
+}) {
+  const meta = gpuVendorMeta(gpu)
+  return (
+    <span
+      className={className}
+      style={meta ? { color: meta.color } : undefined}
+      title={gpu.name ?? text}
+    >
+      {meta && (
+        <img
+          src={meta.icon}
+          alt=""
+          aria-hidden="true"
+          className="mr-0.5 inline-block h-2.5 w-2.5 align-text-bottom"
+        />
+      )}
+      {text}
+    </span>
+  )
+}
 
 /**
  * The chrome that says *which* engine and *what model* — shared by the engine

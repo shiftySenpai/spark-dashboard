@@ -6,6 +6,7 @@ import { IoPanel } from './IoPanel'
 import { MultiGpuPanelBody } from './MultiGpuPanelBody'
 import { useGpuPanel, useGpuColumns } from './useGpuPanel'
 import type { PanelContentProps } from '../panelRegistry'
+import { gpuVendorMeta } from '@/lib/gpuVendor'
 
 /**
  * One GPU's PCIe traffic: receive and transmit rates, and their trend.
@@ -49,6 +50,7 @@ export function GpuPciePanel({ panel }: PanelContentProps) {
             index: c.index,
             name: c.name,
             engines: c.engines,
+            gpu: c.gpu,
             value: rxRate === null ? null : rxRate,
             unit: 'B/s',
             displayValue:
@@ -71,6 +73,7 @@ export function GpuPciePanel({ panel }: PanelContentProps) {
   return (
     <IoPanel
       device={gpu.name}
+      deviceVendor={gpuVendorMeta(gpu)}
       engines={resolution.engines}
       label={gpuLabel(resolution, 'PCIe')}
       inbound={{

@@ -1,14 +1,16 @@
 import { TimeSeriesChart } from '@/components/charts/TimeSeriesChart'
 import { engineDisplayName, engineIconSrc, shortGpuName } from '@/lib/format'
-import { EngineChip } from './engineIdentity'
+import { EngineChip, GpuDeviceLabel } from './engineIdentity'
 import type { DataPoint } from '@/lib/metricsHistoryStore'
-import type { EngineType } from '@/types/metrics'
+import type { EngineType, GpuMetrics } from '@/types/metrics'
 
 export interface MultiGpuColumn {
   index: number
   name: string | null
   /** The inference engine(s) observed running on this GPU. */
   engines: EngineType[]
+  /** The card this row reads — vendor colour and mark come from it. */
+  gpu: Pick<GpuMetrics, 'name' | 'vendor'>
   /** The headline value, or null when this GPU reports none for the metric. */
   value: number | null
   /** The big number to show (defaults to `value` + `unit`). */
@@ -60,9 +62,11 @@ export function MultiGpuPanelBody({
                   </span>
                 )}
                 {c.name && (
-                  <span className="truncate text-[10px] text-zinc-600" title={c.name}>
-                    {shortGpuName(c.name)}
-                  </span>
+                  <GpuDeviceLabel
+                    gpu={c.gpu}
+                    text={shortGpuName(c.name)}
+                    className="truncate text-[10px] text-zinc-600"
+                  />
                 )}
               </span>
               <span className="shrink-0 text-sm font-semibold tabular-nums text-zinc-100">

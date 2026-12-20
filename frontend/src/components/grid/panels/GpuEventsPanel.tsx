@@ -2,7 +2,8 @@ import { useGpuEvents, useLatestSnapshot } from '@/hooks/useMetricsStore'
 import { formatAge } from '@/lib/format'
 import { gpuIndexOf } from '@/lib/identity'
 import { gpuEventColor } from '@/lib/theme'
-import { usePanelDevice, usePanelEngines } from '../panelDevice'
+import { usePanelDevice, usePanelDeviceVendor, usePanelEngines } from '../panelDevice'
+import { gpuVendorMeta } from '@/lib/gpuVendor'
 import { PanelList } from './PanelList'
 import { GpuPanelNotice, PanelNotice } from './PanelNotice'
 import { useGpuPanel } from './useGpuPanel'
@@ -30,6 +31,9 @@ export function GpuEventsPanel({ panel }: PanelContentProps) {
       : resolution.status === 'aggregate'
         ? 'All GPUs'
         : null,
+  )
+  usePanelDeviceVendor(
+    resolution.status === 'resolved' ? gpuVendorMeta(resolution.gpu) : null,
   )
   // The title-row badge is meaningful only for a specific GPU — the all-GPUs
   // list already tags each event with its own.

@@ -7,6 +7,7 @@ import { HardwarePanelBody } from './HardwarePanelBody'
 import { MultiGpuPanelBody } from './MultiGpuPanelBody'
 import { useGpuPanelSeries, useGpuColumns } from './useGpuPanel'
 import type { PanelContentProps } from '../panelRegistry'
+import { gpuVendorMeta } from '@/lib/gpuVendor'
 
 /**
  * One GPU's fan speed, as a percentage of its maximum.
@@ -31,6 +32,7 @@ export function GpuFanPanel({ panel }: PanelContentProps) {
           index: c.index,
           name: c.name,
           engines: c.engines,
+          gpu: c.gpu,
           value: c.gpu.fan_speed_percent,
           unit: '%',
           yDomain: [0, 100] as [number, number],
@@ -50,6 +52,7 @@ export function GpuFanPanel({ panel }: PanelContentProps) {
   return (
     <HardwarePanelBody
       device={gpu.name}
+      deviceVendor={gpuVendorMeta(gpu)}
       engines={resolution.engines}
       compact={<HBar value={percent} label={label} unit="%" />}
       gauge={(sizePx) => <ArcGauge value={percent} label={label} unit="%" size={sizePx} />}

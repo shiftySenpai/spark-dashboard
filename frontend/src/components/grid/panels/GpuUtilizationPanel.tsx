@@ -7,6 +7,7 @@ import { HardwarePanelBody } from './HardwarePanelBody'
 import { MultiGpuPanelBody } from './MultiGpuPanelBody'
 import { useGpuPanelSeries, useGpuColumns } from './useGpuPanel'
 import type { PanelContentProps } from '../panelRegistry'
+import { gpuVendorMeta } from '@/lib/gpuVendor'
 
 /** One GPU's utilization: gauge plus trend over the panel's own window. */
 export function GpuUtilizationPanel({ panel }: PanelContentProps) {
@@ -20,6 +21,7 @@ export function GpuUtilizationPanel({ panel }: PanelContentProps) {
           index: c.index,
           name: c.name,
           engines: c.engines,
+          gpu: c.gpu,
           value: c.gpu.utilization_percent,
           unit: '%',
           yDomain: [0, 100] as [number, number],
@@ -36,6 +38,7 @@ export function GpuUtilizationPanel({ panel }: PanelContentProps) {
   return (
     <HardwarePanelBody
       device={resolution.gpu.name}
+      deviceVendor={gpuVendorMeta(resolution.gpu)}
       engines={resolution.engines}
       compact={<HBar value={value} label={label} unit="%" />}
       gauge={(sizePx) => <ArcGauge value={value} label={label} unit="%" size={sizePx} />}

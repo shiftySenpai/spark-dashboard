@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect } from 'react'
 import type { EngineType } from '@/types/metrics'
+import type { GpuVendorMeta } from '@/lib/gpuVendor'
 
 /**
  * How a panel's content tells its frame which hardware it ended up reading.
@@ -48,4 +49,21 @@ export function usePanelEngines(engines: EngineType[] | null | undefined): void 
     report(engines ?? [])
     return () => report([])
   }, [report, engines])
+}
+
+/** The third channel of the title row: the GPU vendor whose mark and colour
+ *  the reported device name wears. GPU panels report one; every other
+ *  hardware panel reports none and the name stays plain. */
+export const PanelDeviceVendorContext = createContext<
+  ((vendor: GpuVendorMeta | null) => void) | null
+>(null)
+
+export function usePanelDeviceVendor(vendor: GpuVendorMeta | null | undefined): void {
+  const report = useContext(PanelDeviceVendorContext)
+
+  useEffect(() => {
+    if (!report) return
+    report(vendor ?? null)
+    return () => report(null)
+  }, [report, vendor])
 }

@@ -6,6 +6,7 @@ import type { DataPoint } from '@/lib/metricsHistoryStore'
 import { HardwarePanelBody } from './HardwarePanelBody'
 import { PanelNotice } from './PanelNotice'
 import type { EngineType } from '@/types/metrics'
+import type { GpuVendorMeta } from '@/lib/gpuVendor'
 
 /** Chart color of the summed line on both I/O panels. */
 const TOTAL_COLOR = '#A1A1AA'
@@ -28,6 +29,7 @@ interface IoDirection {
  */
 export function IoPanel({
   device,
+  deviceVendor,
   engines,
   label,
   inbound,
@@ -35,6 +37,8 @@ export function IoPanel({
 }: {
   /** The disk, interface or GPU these rates were read from. */
   device?: string | null
+  /** GPU vendor mark/colour for the device name (the PCIe panel only). */
+  deviceVendor?: GpuVendorMeta | null
   /** The inference engine(s) running on this panel's GPU, for the frame's
    *  title row. */
   engines?: EngineType[]
@@ -66,6 +70,7 @@ export function IoPanel({
   return (
     <HardwarePanelBody
       device={device}
+      deviceVendor={deviceVendor}
       engines={engines}
       compact={
         <div className="flex flex-col gap-0.5 min-w-0">

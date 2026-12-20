@@ -4,9 +4,10 @@ import { isKnownPanelType, panelSpec } from '@/lib/dashboard/panels'
 import { panelTitle, type DashboardPanel } from '@/lib/dashboard/schema'
 import { engineDisplayName, engineIconSrc } from '@/lib/format'
 import { EngineChip } from './panels/engineIdentity'
-import { PanelDeviceContext, PanelEnginesContext } from './panelDevice'
+import { PanelDeviceContext, PanelDeviceVendorContext, PanelEnginesContext } from './panelDevice'
 import { renderPanelContent } from './panelRegistry'
 import type { EngineType } from '@/types/metrics'
+import type { GpuVendorMeta } from '@/lib/gpuVendor'
 
 /**
  * One panel on the grid: the product's card chrome around whatever the type's
@@ -43,6 +44,7 @@ export function GridPanel({
   // Reported up by the content, which is the only thing that knows what its
   // binding resolved to — see `panelDevice`.
   const [device, setDevice] = useState<string | null>(null)
+  const [deviceVendor, setDeviceVendor] = useState<GpuVendorMeta | null>(null)
   const [engines, setEngines] = useState<EngineType[]>([])
 
   return (
@@ -67,7 +69,18 @@ export function GridPanel({
             className="flex-1 min-w-0 truncate text-[10px] text-zinc-500"
             title={device}
           >
-            <span className="text-zinc-600">·</span> {device}
+            <span className="text-zinc-600">·</span>{' '}
+            {deviceVendor && (
+              <img
+                src={deviceVendor.icon}
+                alt=""
+                aria-hidden="true"
+                className="mr-0.5 inline-block h-2.5 w-2.5 align-text-bottom"
+              />
+            )}
+            <span style={deviceVendor ? { color: deviceVendor.color } : undefined}>
+              {device}
+            </span>
           </span>
         )}
         {/* The engine(s) the panel's GPU is running — the same mark the engine
@@ -109,9 +122,11 @@ export function GridPanel({
       </div>
       <div className={`flex-1 min-h-0 min-w-0 ${editing ? 'pointer-events-none' : ''}`}>
         <PanelEnginesContext.Provider value={setEngines}>
-          <PanelDeviceContext.Provider value={setDevice}>
-            {renderPanelContent(panel) ?? <PanelPlaceholder type={panel.type} />}
-          </PanelDeviceContext.Provider>
+          <PanelDeviceVendorContext.Provider value={setDeviceVendor}>
+            <PanelDeviceContext.Provider value={setDevice}>
+              {renderPanelContent(panel) ?? <PanelPlaceholder type={panel.type} />}
+            </PanelDeviceContext.Provider>
+          </PanelDeviceVendorContext.Provider>
         </PanelEnginesContext.Provider>
       </div>
     </section>

@@ -19,6 +19,7 @@ fn gpu(index: u32, utilization: u32) -> GpuMetrics {
     GpuMetrics {
         index: Some(index),
         name: Some("GB10".into()),
+        vendor: Some("nvidia".into()),
         utilization_percent: Some(utilization),
         memory_total_bytes: Some(96 << 30),
         memory_used_bytes: Some(10 << 30),

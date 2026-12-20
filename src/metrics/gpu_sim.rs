@@ -53,6 +53,7 @@ pub fn simulated_gpus(count: u32, base_index: u32, timestamp_ms: u64) -> Vec<Gpu
             GpuMetrics {
                 index: Some(index),
                 name: Some(format!("Simulated GPU {index}")),
+                vendor: None,
                 utilization_percent: Some(util.round() as u32),
                 memory_total_bytes: Some(VRAM_TOTAL_BYTES),
                 memory_used_bytes: Some(

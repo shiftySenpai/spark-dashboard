@@ -8,6 +8,7 @@ import { HardwarePanelBody } from './HardwarePanelBody'
 import { MultiGpuPanelBody } from './MultiGpuPanelBody'
 import { useGpuPanelSeries, useGpuColumns } from './useGpuPanel'
 import type { PanelContentProps } from '../panelRegistry'
+import { gpuVendorMeta } from '@/lib/gpuVendor'
 
 /** One GPU's temperature, colored by the product's thermal thresholds. */
 export function GpuTemperaturePanel({ panel }: PanelContentProps) {
@@ -21,6 +22,7 @@ export function GpuTemperaturePanel({ panel }: PanelContentProps) {
           index: c.index,
           name: c.name,
           engines: c.engines,
+          gpu: c.gpu,
           value: c.gpu.temperature_celsius,
           unit: '°C',
           yDomain: [0, 100] as [number, number],
@@ -37,6 +39,7 @@ export function GpuTemperaturePanel({ panel }: PanelContentProps) {
   return (
     <HardwarePanelBody
       device={resolution.gpu.name}
+      deviceVendor={gpuVendorMeta(resolution.gpu)}
       engines={resolution.engines}
       compact={<HBar value={value} label={label} unit="°C" thresholds={THRESHOLDS.gpuTemp} />}
       gauge={(sizePx) => (

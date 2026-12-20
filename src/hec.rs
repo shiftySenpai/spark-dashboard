@@ -1470,6 +1470,7 @@ mod tests {
         GpuMetrics {
             index: Some(index),
             name: None,
+            vendor: None,
             utilization_percent: Some(87),
             memory_total_bytes: Some(96 << 30),
             memory_used_bytes: Some(10 << 30),

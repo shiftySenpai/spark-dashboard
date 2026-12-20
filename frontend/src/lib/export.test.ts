@@ -53,9 +53,15 @@ describe('statusLight', () => {
     expect(statusLight(status({ state: 'disabled' }))).toBe('gray')
   })
 
-  it('is green while reachable, including rejected-but-reachable states', () => {
+  it('is green only when the endpoint accepts the events', () => {
     expect(statusLight(status({ state: 'exporting', reachable: true }))).toBe('green')
     expect(statusLight(status({ state: 'idle', reachable: true }))).toBe('green')
+  })
+
+  it('is red when the endpoint is reachable but rejects the token or index', () => {
+    // A live endpoint answering 403 proves connectivity, not a working export.
+    expect(statusLight(status({ reachable: true, last_error: 'hec-403' }))).toBe('red')
+    expect(statusLight(status({ reachable: true, last_error: 'hec-429-or-5xx' }))).toBe('red')
   })
 
   it('is red while down', () => {

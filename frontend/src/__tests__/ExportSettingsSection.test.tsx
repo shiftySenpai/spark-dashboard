@@ -287,11 +287,13 @@ describe('ExportSettingsSection', () => {
     })
   })
 
-  it('lights green while reachable, red while down, gray when disabled', async () => {
+  it('lights green only when accepted, red on any failure, gray when disabled', async () => {
     const cases: Array<[Record<string, unknown>, string, string]> = [
       [exportingStatus, 'Exporting', 'bg-green-500'],
       [{ ...exportingStatus, state: 'down', reachable: false }, 'Endpoint unreachable — probing every 60 s', 'bg-red-500'],
-      [{ ...exportingStatus, state: 'disabled', reachable: false }, 'Export not configured', 'bg-zinc-600'],
+      // A live endpoint answering 403 is connected but broken: red.
+      [{ ...exportingStatus, last_error: 'hec-403' }, 'Exporting', 'bg-red-500'],
+      [{ ...exportingStatus, state: 'disabled', reachable: false }, 'Export not configured', 'bg-zinc-400'],
     ]
 
     for (const [body, line, lightClass] of cases) {

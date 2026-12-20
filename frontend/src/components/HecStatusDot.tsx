@@ -4,7 +4,7 @@ import { lastErrorCopy, statusLight, statusLineCopy } from '@/lib/export'
 const LIGHT_CLASS = {
   green: 'bg-green-500',
   red: 'bg-red-500',
-  gray: 'bg-zinc-600',
+  gray: 'bg-zinc-400',
 } as const
 
 /**

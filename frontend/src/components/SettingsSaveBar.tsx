@@ -33,10 +33,9 @@ export function SettingsSaveBar({
   blocked,
   children,
 }: SettingsSaveBarProps) {
-  // "Saved" is the write's own confirmation: it shows the moment the save lands
-  // and the panes drop it when the operator edits again (each field's onChange
-  // resets `state`), rather than waiting on a poll to decide when it stops
-  // being true.
+  // "Saved" is the write's own confirmation: the button itself carries it from
+  // the moment the save lands until the operator edits again (each field's
+  // onChange resets `state`) — no separate label beside it.
   const confirmed = state === 'saved'
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -44,15 +43,10 @@ export function SettingsSaveBar({
         size="sm"
         onClick={onSave}
         disabled={!dirty || blocked !== undefined || state === 'saving' || readOnly}
-        className={dirty && blocked === undefined ? SAVE_LIT : SAVE_MUTED}
+        className={dirty && blocked === undefined ? SAVE_LIT : confirmed ? SAVE_LIT : SAVE_MUTED}
       >
-        {label ?? (state === 'saving' ? 'Saving…' : 'Save')}
+        {confirmed ? 'Saved' : label ?? (state === 'saving' ? 'Saving…' : 'Save')}
       </Button>
-      {confirmed && (
-        <span role="status" className="text-xs text-green-400">
-          Saved
-        </span>
-      )}
       {state === 'failed' && (
         <span role="status" className="text-xs text-red-400">
           Save failed

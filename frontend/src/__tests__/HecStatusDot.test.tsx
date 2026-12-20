@@ -57,6 +57,23 @@ describe('HecStatusDot', () => {
     await waitFor(() => expect(document.querySelector('.bg-red-500')).not.toBeNull())
   })
 
+  it('is red with the reason in the tooltip when the endpoint rejects the token', async () => {
+    // Reachable (it answered 403) but the export is broken: red, and the
+    // hover text says why.
+    serveStatus({
+      state: 'exporting',
+      reachable: true,
+      last_ok_ms: null,
+      last_error: 'hec-403',
+      dropped_count: 0,
+    })
+    render(<HecStatusDot />)
+    await waitFor(() => expect(document.querySelector('.bg-red-500')).not.toBeNull())
+    expect(document.querySelector('.bg-red-500')?.getAttribute('aria-label')).toContain(
+      'HEC token invalid or disabled',
+    )
+  })
+
   it('is gray when not configured', async () => {
     serveStatus({
       state: 'disabled',
@@ -66,6 +83,6 @@ describe('HecStatusDot', () => {
       dropped_count: 0,
     })
     render(<HecStatusDot />)
-    await waitFor(() => expect(document.querySelector('.bg-zinc-600')).not.toBeNull())
+    await waitFor(() => expect(document.querySelector('.bg-zinc-400')).not.toBeNull())
   })
 })

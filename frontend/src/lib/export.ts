@@ -182,12 +182,15 @@ export function lastErrorCopy(code: string | null, url?: string): string | null 
   }
 }
 
-/** The status light, per ADR 0001: green reachable, red down, gray unconfigured. */
+/** The status light: green only when the last HEC contact was *accepted*
+ * (an HTTP response is not success — a 403 from a dead token proves the
+ * endpoint is alive and the export broken), red on any failure, gray while
+ * unconfigured. */
 export type LightState = 'green' | 'red' | 'gray'
 
 export function statusLight(status: ExportStatus | null): LightState {
   if (status === null || status.state === 'disabled') return 'gray'
-  return status.reachable ? 'green' : 'red'
+  return status.reachable && status.last_error === null ? 'green' : 'red'
 }
 
 /** The one-line state the settings dialog shows under the light. */
